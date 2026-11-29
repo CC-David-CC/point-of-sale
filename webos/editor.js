@@ -1,6 +1,7 @@
 import '../src/styles/index.css';
 import {Store,useStore} from '../src/lib/store.js';
 import {summarizeBackup} from '../src/lib/backup.js';
+import {validateProjectLedger} from '../src/lib/project-ledger.js';
 import {clearProjectPhotos} from '../src/ui/product-photos.js';
 import {mountShell} from '../src/ui/shell.js';
 import {applyTheme} from '../src/ui/theme.js';
@@ -10,6 +11,7 @@ function projectStorage(identity,doc){
   let files=new Map();
   if(doc){
     summarizeBackup(doc.backup);
+    validateProjectLedger(doc.backup);
     if(doc.backup.version!==1 || !Array.isArray(doc.entries) || !Array.isArray(doc.assets))
       throw Error('Invalid register project.');
     for(const [key,value] of doc.entries){
@@ -22,10 +24,6 @@ function projectStorage(identity,doc){
     files=window.projectAttachments.unpack(doc.assets,doc.files);
     for(const product of doc.backup.products)if(product.photo && !files.has('pos-data/product-images/'+product.id+'.jpg'))
       throw Error('Missing product photo.');
-    for(const sales of Object.values(doc.backup.sales))for(const receipt of sales){
-      if(!receipt?.id || !Number.isFinite(receipt.number) || !Number.isFinite(receipt.total) || !Array.isArray(receipt.lines) || receipt.lines.some(line=>typeof line?.name!=='string'))
-        throw Error('Invalid register receipt.');
-    }
   }
   return {
     user:{uuid:identity.owner,username:identity.displayName},

@@ -8,6 +8,7 @@ import { computeCart } from '../src/lib/totals.js';
 import { todayISO, monthKeyOf } from '../src/lib/dates.js';
 import { round2 } from '../src/lib/util.js';
 import { receiptsCsv } from '../src/lib/csv.js';
+import { validateProjectLedger } from '../src/lib/project-ledger.js';
 
 let mock;
 let store;
@@ -76,6 +77,22 @@ describe('refunds of measured lines', () => {
 });
 
 describe('refund bookkeeping', () => {
+  it('reopens a partial cash return and rejects a damaged refund ledger', async () => {
+    const sale = await messySale({ payment: { method: 'cash' } });
+    const refund = await store.refundSale({
+      receiptId: sale.id, date: sale.date, picks: [{ index: 0, qty: 1 }], method: 'cash',
+    });
+    const backup = await store.exportAll();
+    expect(() => validateProjectLedger(backup, 'USD')).not.toThrow();
+    expect(() => validateProjectLedger(backup, 'JPY')).toThrow(/another shop currency/);
+    const altered = structuredClone(backup);
+    altered.sales[monthKeyOf(refund.date)].find((receipt) => receipt.id === refund.id).refundOf = 'missing';
+    expect(() => validateProjectLedger(altered)).toThrow(/original receipt/);
+    const extra = structuredClone(backup);
+    extra.sales[monthKeyOf(sale.date)].find((receipt) => receipt.id === sale.id).lines[0].refundedQty = 3;
+    expect(() => validateProjectLedger(extra)).toThrow(/Returned quantities/);
+  });
+
   it('starts with nothing refunded and everything refundable', async () => {
     const sale = await messySale();
     expect(isRefund(sale)).toBe(false);
