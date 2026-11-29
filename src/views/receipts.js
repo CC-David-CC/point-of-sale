@@ -7,7 +7,7 @@ import {
   PAYMENT_METHODS, PENDING_SYNC_MESSAGE,
 } from '../lib/store.js';
 import { formatMoney } from '../lib/money.js';
-import { monthKey, monthKeyOf, formatMonth, formatDay, formatTime } from '../lib/dates.js';
+import { monthKeyOf, formatMonth, formatDay, formatTime } from '../lib/dates.js';
 import { receiptMatches, hasCriteria } from '../lib/receipt-search.js';
 import { plural } from '../lib/util.js';
 import { receiptNode, printReceipt } from '../ui/receipt.js';
@@ -36,7 +36,7 @@ const SEARCH_MONTH_CHUNK = 3;
 const SEARCH_HIT_TARGET = 30;
 
 export function receiptsView() {
-  let month = store.months[0] && store.months[0] > monthKey() ? store.months[0] : monthKey();
+  let month = store.months[0] && store.months[0] > monthKeyOf(store.today()) ? store.months[0] : monthKeyOf(store.today());
   let search = '';
   let method = null;
   let from = null;
@@ -64,7 +64,7 @@ export function receiptsView() {
    */
   const latestMonth = () => {
     const newest = store.monthsWithSales()[0];
-    const now = monthKey();
+    const now = monthKeyOf(store.today());
     return newest && newest > now ? newest : now;
   };
 
@@ -78,7 +78,7 @@ export function receiptsView() {
   const earliestMonth = () => {
     const keys = store.monthsWithSales();
     const oldest = keys[keys.length - 1];
-    const now = monthKey();
+    const now = monthKeyOf(store.today());
     return oldest && oldest < now ? oldest : now;
   };
 
@@ -222,7 +222,7 @@ export function receiptsView() {
           s.pendingSync && el('span.badge.badge-warn', { style: { marginLeft: '8px' } }, 'Pending sync')),
         el('span.card-sub', {}, [
           showDate ? formatDay(s.date) : null,
-          formatTime(s.at),
+          formatTime(s.at, s.timeZone ?? store.timeZone),
           `${items} item${items === 1 ? '' : 's'}`,
           s.customerName || null,
           refund ? `of #${s.refundOfNumber}` : null,
@@ -737,7 +737,7 @@ export function receiptsView() {
             modal.close();
             // The refund is filed under today, which may not be the month on
             // screen - jump there (or re-run the search) so it's visible.
-            month = monthKey();
+            month = monthKeyOf(store.today());
             update();
             toast(refund.creditIssued
               ? `${money(refund.creditIssued)} added to ${refund.customerName}’s store credit · receipt #${refund.number}`

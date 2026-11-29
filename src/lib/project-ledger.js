@@ -1,4 +1,5 @@
 import { CURRENCIES } from './money.js';
+import { todayISO } from './dates.js';
 import { isRefund } from './refunds.js';
 import { round2 } from './util.js';
 
@@ -27,6 +28,12 @@ export function validateProjectLedger(backup, currency) {
           || (refund ? line.qty >= 0 : line.qty <= 0))) damaged('A receipt has an invalid number, date or line.');
       if (sale.currency && !currencies.has(sale.currency)) damaged('A receipt has an unsupported currency.');
       if (currency && sale.currency && sale.currency !== currency) damaged('The register has receipts in another currency.');
+      if (sale.timeZone !== undefined) {
+        let date;
+        try { date = typeof sale.timeZone === 'string' && sale.timeZone && todayISO(new Date(sale.at), sale.timeZone); }
+        catch { damaged('A receipt has an invalid time zone.'); }
+        if (date !== sale.date) damaged('A receipt date does not match its time zone.');
+      }
       receipts.set(sale.id, sale);
       numbers.add(sale.number);
     }
@@ -36,6 +43,7 @@ export function validateProjectLedger(backup, currency) {
   const linked = new Set();
   for (const sale of receipts.values()) {
     if (isRefund(sale)) continue;
+    if (sale.refunds != null && !Array.isArray(sale.refunds)) damaged('Invalid refund list on the original receipt.');
     for (const link of sale.refunds ?? []) {
       const refund = receipts.get(link?.id);
       if (!isRefund(refund) || linked.has(refund.id) || refund.refundOf !== sale.id || sale.voidedAt
@@ -59,7 +67,8 @@ export function validateProjectLedger(backup, currency) {
     }
     for (const [index, line] of sale.lines.entries()) {
       const quantity = returned.get(sale.id)?.get(index) ?? 0;
-      if (quantity > line.qty + 1e-9 || Math.abs(quantity - (line.refundedQty ?? 0)) > 1e-9) {
+      const recorded = line.refundedQty ?? 0;
+      if (!Number.isFinite(recorded) || quantity > line.qty + 1e-9 || Math.abs(quantity - recorded) > 1e-9) {
         damaged('Returned quantities do not match the refund receipts.');
       }
     }

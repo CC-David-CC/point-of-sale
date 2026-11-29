@@ -78,7 +78,7 @@ export function zReportModel(day, store) {
 
   /* Every movement, so the figures above can be checked line by line. */
   const movements = (day.movements || []).map((m) => ({
-    time: formatTime(m.at),
+    time: formatTime(m.at, store.timeZone),
     reason: m.reason || (m.amount > 0 ? 'Paid in' : 'Paid out'),
     // A drawer opened for no sale moved no money; a signed zero would read
     // as one, so it says what it was instead.
@@ -92,7 +92,7 @@ export function zReportModel(day, store) {
       kind: 'Z-REPORT',
       meta: [
         formatDayFull(day.date),
-        `Closed ${formatTime(close.at)}${day.openedAt ? ` · opened ${formatTime(day.openedAt)}` : ''}`,
+        `Closed ${formatTime(close.at, store.timeZone)}${day.openedAt ? ` · opened ${formatTime(day.openedAt, store.timeZone)}` : ''}`,
       ],
       footer: 'Z-report · counted and closed',
     },

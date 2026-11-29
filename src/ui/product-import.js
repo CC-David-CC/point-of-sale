@@ -18,7 +18,6 @@ import {
   readCatalogFile, guessMapping, guessFromRows, looksLikeHeader, planImport, matchLabel,
   catalogCsv, ImportError, IMPORT_FIELDS, MAX_IMPORT_ROWS,
 } from '../lib/product-csv.js';
-import { todayISO } from '../lib/dates.js';
 import { plural } from '../lib/util.js';
 
 /** How many skipped rows the review lists by name before summarizing. */
@@ -27,7 +26,7 @@ const SKIPPED_SHOWN = 8;
 /** Download the catalog: a shop's own list, and the import's own template. */
 export function exportCatalogCsv() {
   const text = catalogCsv(store.products, store);
-  downloadBlob(csvBlob(text), `catalog-${todayISO()}.csv`);
+  downloadBlob(csvBlob(text), `catalog-${store.today()}.csv`);
   toast(store.products.length
     ? `Catalog CSV downloaded · ${plural(store.products.length, 'product')}`
     : 'Empty catalog CSV downloaded — use it as your import template',

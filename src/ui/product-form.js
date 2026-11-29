@@ -19,7 +19,7 @@ import { groupSummary } from '../lib/options.js';
 import { marginPercent } from '../lib/profit.js';
 import { formatMoney } from '../lib/money.js';
 import { uid, plural } from '../lib/util.js';
-import { todayISO, formatDay, formatTime } from '../lib/dates.js';
+import { formatDay, formatTime } from '../lib/dates.js';
 
 /** How a ledger entry names itself in the product's history list. */
 const MOVEMENT_LABELS = {
@@ -414,7 +414,7 @@ export function openProductForm(existing = null, { prefill = null, onSaved = nul
     }
     for (const m of moves) {
       movementsWrap.append(el('div.movement-row', {},
-        el('span.movement-time', {}, `${formatDay(todayISO(new Date(m.at)))} ${formatTime(m.at)}`),
+        el('span.movement-time', {}, `${formatDay(store.today(m.at))} ${formatTime(m.at, store.timeZone)}`),
         el('span.grow', {}, movementLabel(m)),
         el('span.movement-amount', {
           className: `movement-amount${m.delta < 0 ? ' out' : ''}`,

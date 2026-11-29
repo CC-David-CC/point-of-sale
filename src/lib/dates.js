@@ -1,8 +1,25 @@
 const pad2 = (n) => String(n).padStart(2, '0');
+const calendarFormats = new Map();
+const timeFormats = new Map();
 
 /** 'YYYY-MM-DD' in local time. */
-export function todayISO(d = new Date()) {
+export function todayISO(d = new Date(), timeZone) {
+  if (timeZone) {
+    if (!calendarFormats.has(timeZone)) {
+      calendarFormats.set(timeZone, new Intl.DateTimeFormat('en-GB', {
+        timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+      }));
+    }
+    const parts = Object.fromEntries(calendarFormats.get(timeZone).formatToParts(d).map(({ type, value }) => [type, value]));
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  }
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+export function shiftDate(iso, days) {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
 }
 
 /** 'YYYY-MM' for the current (or given) date. */
@@ -76,8 +93,12 @@ export function formatDayFull(iso) {
 }
 
 /** '2:30 PM' for a timestamp. */
-export function formatTime(at) {
-  return TIME_FMT.format(new Date(at));
+export function formatTime(at, timeZone) {
+  if (!timeZone) return TIME_FMT.format(new Date(at));
+  if (!timeFormats.has(timeZone)) {
+    timeFormats.set(timeZone, new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZone }));
+  }
+  return timeFormats.get(timeZone).format(new Date(at));
 }
 
 /**

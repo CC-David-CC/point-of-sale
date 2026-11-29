@@ -18,7 +18,7 @@ import { openModal, confirmDialog } from './modal.js';
 import { toast } from './toast.js';
 import { store } from '../lib/store.js';
 import { formatMoney } from '../lib/money.js';
-import { formatDay, formatTime, formatAgo, todayISO } from '../lib/dates.js';
+import { formatDay, formatTime, formatAgo } from '../lib/dates.js';
 import { matches, plural } from '../lib/util.js';
 import { requirePin } from './pin-gate.js';
 import { openCameraScanner } from './scanner.js';
@@ -494,7 +494,7 @@ export function openPastCount(record) {
 
   const body = el('div', {},
     el('p.small.muted', { style: { marginBottom: '14px' } },
-      `${formatDay(record.date)} · ${formatTime(record.at)}`
+      `${formatDay(record.date)} · ${formatTime(record.at, store.timeZone)}`
       + `${record.categoryName ? ` · ${record.categoryName}` : ' · everything tracked'}`
       + `${record.blind ? ' · blind count' : ''}`),
     el('div.kv-list', { style: { marginBottom: '16px' } },
@@ -537,7 +537,7 @@ export function openSessionLabel() {
 
 /** True when today already holds a posted count - a nicety for the button. */
 export async function countedToday() {
-  const today = todayISO();
+  const today = store.today();
   const records = await store.recentStocktakes({ limit: 4 }).catch(() => []);
   return records.some((r) => r.date === today);
 }

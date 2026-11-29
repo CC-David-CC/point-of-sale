@@ -8,7 +8,7 @@ import { logoDataUrl } from '../ui/image.js';
 import { validPin, makePinRecord } from '../lib/pin.js';
 import { requirePin, pinUnlocked, grantPinGrace, relockPin } from '../ui/pin-gate.js';
 import { applyTheme, currentTheme } from '../ui/theme.js';
-import { todayISO, formatMonth, formatDay, formatDayFull, formatTime } from '../lib/dates.js';
+import { formatMonth, formatDay, formatDayFull, formatTime } from '../lib/dates.js';
 import { readBackupFile, BackupError, summarizeBackup } from '../lib/backup.js';
 import {
   SNAPSHOT_REASONS, formatBytes, snapshotHolds, KEEP_RECENT, KEEP_WEEKS,
@@ -216,7 +216,7 @@ function buildSettings() {
     el('div.field', {},
       el('label.label', {}, 'Currency'),
       el('div.select-wrap', {}, el('select.select', {
-        'aria-label': 'Currency',
+        'aria-label': 'Currency', disabled: store.currencyLocked,
         onchange: (e) => {
           const select = e.currentTarget;
           saved(store.updateSettings({ currency: select.value }),
@@ -225,7 +225,7 @@ function buildSettings() {
       }, CURRENCIES.map((c) => el('option', {
         value: c.code, selected: c.code === store.settings.currency,
       }, `${c.code} · ${c.name}`)))),
-      el('p.small.muted', {}, 'Changes how new sales are recorded and shown. Past receipts keep their currency.')
+      el('p.small.muted', {}, store.currencyLocked ? 'Currency is fixed for this register.' : 'Currency used for new sales.')
     )
   );
 
@@ -595,7 +595,7 @@ function buildSettings() {
   async function downloadExport() {
     const data = await store.exportAll();
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    downloadBlob(blob, `point-of-sale-${todayISO()}.json`);
+    downloadBlob(blob, `point-of-sale-${store.today()}.json`);
   }
 
   async function exportData(e) {
@@ -694,7 +694,7 @@ function buildSettings() {
         sum.stockMoves > 0 && row('Stock movements', String(sum.stockMoves)),
         sum.stocktakes > 0 && row('Stocktakes', String(sum.stocktakes)),
         span && row('Covering', span),
-        sum.exportedAt && row('Exported', formatDayFull(todayISO(new Date(sum.exportedAt)))),
+        sum.exportedAt && row('Exported', formatDayFull(store.today(sum.exportedAt))),
         sum.nextReceipt && row('Next receipt', `#${sum.nextReceipt}`)
       ),
       sum.sampleData && el('p.small.muted', { style: { marginBottom: '14px' } },
@@ -1184,7 +1184,7 @@ function buildSettings() {
           // and one before every destructive act, and four rows reading
           // "Friday, August 21" tell a shopkeeper nothing about which is which.
           el('span.card-title', {},
-            `${formatDay(todayISO(new Date(entry.at)))} · ${formatTime(entry.at)}`),
+            `${formatDay(store.today(entry.at))} · ${formatTime(entry.at, store.timeZone)}`),
           el('span.card-sub', {}, [
             SNAPSHOT_REASONS[entry.reason],
             snapshotHolds(entry),
@@ -1197,7 +1197,7 @@ function buildSettings() {
         el('button.icon-btn', {
           type: 'button',
           html: icon('trash', 16, 2),
-          'aria-label': `Delete the restore point from ${formatDay(todayISO(new Date(entry.at)))} at ${formatTime(entry.at)}`,
+          'aria-label': `Delete the restore point from ${formatDay(store.today(entry.at))} at ${formatTime(entry.at, store.timeZone)}`,
           onclick: async () => {
             const ok = await confirmDialog({
               title: 'Delete this restore point?',
@@ -1231,7 +1231,7 @@ function buildSettings() {
         el('span.callout-ic', { html: icon('alert', 16, 2) }),
         el('span', {},
           el('strong', {}, 'Snapshots are failing'), ': ', failure.why,
-          ` (last tried ${formatDayFull(todayISO(new Date(failure.at)))}).`)),
+          ` (last tried ${formatDayFull(store.today(failure.at))}).`)),
       store.snapshots.length
         ? el('p.small.muted', { style: { marginTop: '14px' } },
           `${plural(store.snapshots.length, 'restore point')} · ${formatBytes(store.snapshotBytes())} of storage`)
@@ -1284,7 +1284,7 @@ function buildSettings() {
     }
     openRestorePreview(
       {
-        name: `${SNAPSHOT_REASONS[entry.reason]} · ${formatDayFull(todayISO(new Date(entry.at)))} at ${formatTime(entry.at)}`,
+        name: `${SNAPSHOT_REASONS[entry.reason]} · ${formatDayFull(store.today(entry.at))} at ${formatTime(entry.at, store.timeZone)}`,
         size: entry.bytes,
       },
       data,
@@ -1310,7 +1310,7 @@ function buildSettings() {
     el('div.row.wrap', {},
       el('button.btn.btn-ghost', {
         html: icon('fileSheet', 16, 2),
-        onclick: () => openCsvExport({ from: `${todayISO().slice(0, 7)}-01`, to: todayISO() }),
+        onclick: () => openCsvExport({ from: `${store.today().slice(0, 7)}-01`, to: store.today() }),
       }, ' Export CSV')
     ),
   );

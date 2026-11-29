@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { monthKeyOf, monthKeysInRange, datesInRange, todayISO } from '../src/lib/dates.js';
+import { monthKeyOf, monthKeysInRange, datesInRange, shiftDate, todayISO } from '../src/lib/dates.js';
 
 describe('monthKeyOf', () => {
   it('extracts the YYYY-MM prefix', () => {
@@ -36,6 +36,12 @@ describe('datesInRange', () => {
 });
 
 describe('todayISO', () => {
+  it('uses the shop calendar at a shared instant across a month boundary', () => {
+    const instant = new Date('2026-12-01T00:30:00Z');
+    expect(todayISO(instant, 'America/Los_Angeles')).toBe('2026-11-30');
+    expect(todayISO(instant, 'Asia/Tokyo')).toBe('2026-12-01');
+    expect(shiftDate(todayISO(instant, 'Asia/Tokyo'), -1)).toBe('2026-11-30');
+  });
   it('formats as YYYY-MM-DD', () => {
     expect(todayISO()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(todayISO(new Date(2026, 0, 5))).toBe('2026-01-05');

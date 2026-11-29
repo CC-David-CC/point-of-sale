@@ -23,12 +23,12 @@ const ROUTES = [
   { hash: '#/settings', label: 'Settings', icon: 'gear', view: settingsView },
 ];
 
-export function mountShell(appRoot) {
+export function mountShell(appRoot, tools = null) {
   const sampleBanner = el('div');
   const viewWrap = el('div');
   // Above every view, so "is that sale saved?" is answered wherever you are.
   const sync = store.project ? {node:document.createDocumentFragment(),destroy(){}} : syncStatusBar();
-  const main = el('main.main', { id: 'main' }, sync.node, sampleBanner, viewWrap);
+  const main = el('main.main', { id: 'main' }, tools, sync.node, sampleBanner, viewWrap);
   let currentView = null;
 
   /* Sample-data banner: always visible while exploring, one-tap wipe. */

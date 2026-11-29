@@ -15,7 +15,7 @@ import { closedDaysInRange, openZReport } from '../ui/drawer-sheet.js';
 import { openCsvExport } from '../ui/csv-export.js';
 import { requirePin } from '../ui/pin-gate.js';
 import { formatMoney } from '../lib/money.js';
-import { todayISO, daysAgoISO, monthKey, monthKeyOf, datesInRange, formatDay, formatDayShort } from '../lib/dates.js';
+import { todayISO, shiftDate, monthKeyOf, datesInRange, formatDay, formatDayShort } from '../lib/dates.js';
 import { round2, plural } from '../lib/util.js';
 
 const RANGES = [
@@ -36,22 +36,22 @@ const CHIP_DAY_YEAR = new Intl.DateTimeFormat(undefined, { month: 'short', day: 
 
 /** 'Jan 1 – Aug 5' (year shown when it isn't this year) - the custom chip's label. */
 function customChipLabel({ from, to }) {
-  const fmt = (iso) => (iso.slice(0, 4) === String(new Date().getFullYear()) ? CHIP_DAY : CHIP_DAY_YEAR)
+  const fmt = (iso) => (iso.slice(0, 4) === store.today().slice(0, 4) ? CHIP_DAY : CHIP_DAY_YEAR)
     .format(new Date(`${iso}T12:00:00`));
   return from === to ? fmt(from) : `${fmt(from)} – ${fmt(to)}`;
 }
 
 function rangeBounds(id) {
-  const to = todayISO();
+  const to = store.today();
   if (id === 'today') return { from: to, to };
-  if (id === '7d') return { from: daysAgoISO(6), to };
-  if (id === '30d') return { from: daysAgoISO(29), to };
+  if (id === '7d') return { from: shiftDate(to, -6), to };
+  if (id === '30d') return { from: shiftDate(to, -29), to };
   if (id === 'quarter') {
-    const now = new Date();
+    const now = new Date(`${to}T12:00:00`);
     return { from: todayISO(new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1)), to };
   }
-  if (id === 'year') return { from: `${new Date().getFullYear()}-01-01`, to };
-  return { from: `${monthKey()}-01`, to };
+  if (id === 'year') return { from: `${to.slice(0, 4)}-01-01`, to };
+  return { from: `${monthKeyOf(to)}-01`, to };
 }
 
 /** The equal-length period immediately before [from, to] (for deltas). */
@@ -188,7 +188,7 @@ export function reportsView() {
     fromInput.addEventListener('change', check);
     toInput.addEventListener('change', check);
 
-    const today = new Date();
+    const today = new Date(`${store.today()}T12:00:00`);
     const quarterStart = new Date(today.getFullYear(), Math.floor(today.getMonth() / 3) * 3, 1);
     const quick = [
       ['Last month', () => {
@@ -196,7 +196,7 @@ export function reportsView() {
         const end = new Date(today.getFullYear(), today.getMonth(), 0);
         return [todayISO(start), todayISO(end)];
       }],
-      ['This quarter', () => [todayISO(quarterStart), todayISO()]],
+      ['This quarter', () => [todayISO(quarterStart), store.today()]],
       // The range a quarterly return is actually filed for: the last one
       // that finished, start to end, not the one still running.
       ['Previous quarter', () => {
@@ -206,7 +206,7 @@ export function reportsView() {
         end.setDate(0);
         return [todayISO(start), todayISO(end)];
       }],
-      ['This year', () => [`${today.getFullYear()}-01-01`, todayISO()]],
+      ['This year', () => [`${today.getFullYear()}-01-01`, store.today()]],
       ['Last year', () => [`${today.getFullYear() - 1}-01-01`, `${today.getFullYear() - 1}-12-31`]],
     ];
 

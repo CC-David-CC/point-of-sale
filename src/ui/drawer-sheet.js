@@ -31,7 +31,7 @@ export async function unclosedDaysBefore(date) {
   return days.filter((d) => d.date < date && !d.close).reverse();
 }
 
-export function openDrawerSheet({ date = todayISO() } = {}) {
+export function openDrawerSheet({ date = store.today() } = {}) {
   const money = (n) => formatMoney(n, store.settings.currency);
   const body = el('div');
   const modal = openModal({ title: 'Cash drawer', content: body });
@@ -55,7 +55,7 @@ export function openDrawerSheet({ date = todayISO() } = {}) {
     }
 
     clear(body);
-    const isToday = date === todayISO();
+    const isToday = date === store.today();
     const heading = isToday ? 'Today' : formatDay(date);
 
     /* ---- A day left open earlier: offer to close it from here ---- */
@@ -141,7 +141,7 @@ export function openDrawerSheet({ date = todayISO() } = {}) {
 
     const movements = summary.movements.length
       ? el('div.movement-list', {}, summary.movements.map((m) => el('div.movement-row', {},
-        el('span.movement-time', {}, formatTime(m.at)),
+        el('span.movement-time', {}, formatTime(m.at, store.timeZone)),
         el('span.grow', {}, m.reason || (m.amount > 0 ? 'Paid in' : 'Paid out')),
         el('span.movement-amount', {
           className: `movement-amount${m.amount < 0 ? ' out' : ''}`,
@@ -353,7 +353,7 @@ export function openDrawerSheet({ date = todayISO() } = {}) {
       diffRow,
       el('button.btn.btn-primary.btn-block.charge-btn', { type: 'submit' }, 'Close the day')
     );
-    const sub = openModal({ title: `Close ${date === todayISO() ? 'today' : formatDay(date)}`, content: form });
+    const sub = openModal({ title: `Close ${date === store.today() ? 'today' : formatDay(date)}`, content: form });
     countedInput.focus();
   }
 
@@ -382,7 +382,7 @@ export function openZReport(day) {
 }
 
 /** Whether a date's drawer has been started (for the register's badge). */
-export async function drawerStartedOn(date = todayISO()) {
+export async function drawerStartedOn(date = store.today()) {
   if (!store.drawerMonths.includes(monthKeyOf(date))) return false;
   return !!(await store.drawerDay(date).catch(() => null));
 }

@@ -11,7 +11,7 @@ import { openModal, confirmDialog } from '../ui/modal.js';
 import { toast } from '../ui/toast.js';
 import { store, paymentMethodInfo, paymentKindOf } from '../lib/store.js';
 import { formatMoney, parseAmount } from '../lib/money.js';
-import { formatDay, formatTime, todayISO } from '../lib/dates.js';
+import { formatDay, formatTime } from '../lib/dates.js';
 import { requirePin } from '../ui/pin-gate.js';
 import { matches, plural, initialOf } from '../lib/util.js';
 import { isRefund } from '../lib/refunds.js';
@@ -268,7 +268,7 @@ export function customersView() {
           rows.append(el('div.movement-row', {},
             // todayISO, not toISOString: a movement recorded at 11pm local
             // would otherwise be dated tomorrow, in UTC.
-            el('span.movement-time', {}, formatDay(todayISO(new Date(e.at)))),
+            el('span.movement-time', {}, formatDay(store.today(e.at))),
             el('span.grow', {}, [
               label[e.type] || 'Adjusted',
               // Truthy, not non-null: receipt numbers start at 1001, so a 0
@@ -407,7 +407,7 @@ export function customersView() {
               el('span.card-title', {}, `#${s.number}`,
                 s.voidedAt && el('span.badge.badge-danger', { style: { marginLeft: '8px' } }, 'Void'),
                 refund && el('span.badge.badge-danger', { style: { marginLeft: '8px' } }, 'Refund')),
-              el('span.card-sub', {}, `${formatDay(s.date)} · ${formatTime(s.at)}`)
+              el('span.card-sub', {}, `${formatDay(s.date)} · ${formatTime(s.at, s.timeZone ?? store.timeZone)}`)
             ),
             el('span.card-amount', {}, receiptMoney(s, s.total))
           ));

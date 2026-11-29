@@ -66,9 +66,16 @@ export function csvBlob(text) {
 const amount = (n) => (Number(n) || 0).toFixed(2);
 
 /** Local 24-hour clock time of a timestamp, for the Time column. */
-function isoTime(at) {
+const csvClocks = new Map();
+function isoTime(at, timeZone) {
   const d = new Date(at);
   if (Number.isNaN(d.getTime())) return '';
+  if (timeZone) {
+    if (!csvClocks.has(timeZone)) csvClocks.set(timeZone, new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZone,
+    }));
+    return csvClocks.get(timeZone).format(d);
+  }
   const pad = (n) => String(n).padStart(2, '0');
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
@@ -122,7 +129,7 @@ export function receiptsCsv(sales) {
     rows.push([
       s.number,
       s.date,
-      isoTime(s.at),
+      isoTime(s.at, s.timeZone),
       isRefund(s) ? 'Refund' : 'Sale',
       isRefund(s) && s.refundOfNumber !== undefined ? s.refundOfNumber : '',
       statusOf(s),
@@ -160,7 +167,7 @@ export function lineItemsCsv(sales, catalog = null) {
   ]];
 
   for (const s of chronological(sales)) {
-    const time = isoTime(s.at);
+    const time = isoTime(s.at, s.timeZone);
     const status = statusOf(s);
     const type = isRefund(s) ? 'Refund' : 'Sale';
     for (const l of s.lines || []) {

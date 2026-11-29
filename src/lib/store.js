@@ -27,6 +27,7 @@ import { daySummary } from './drawer.js';
 import { paymentMethodInfo } from './payments.js';
 import { Outbox, isTransportError } from './outbox.js';
 import { todayISO, monthKeyOf, monthKeysInRange, isMonthKey } from './dates.js';
+import { validateProjectLedger } from './project-ledger.js';
 import {
   SNAPSHOT_FILE, snapshotName, cleanSnapshots, retentionPlan,
   DAILY_INTERVAL_MS, MIN_GAP_MS,
@@ -300,6 +301,11 @@ class Store extends EventTarget {
   get records(){return this.project?.records ?? this.adapter.records;}
   get files(){return this.project?.files ?? this.adapter.files;}
   get cache(){return this.project?.cache ?? globalThis.localStorage;}
+  get timeZone() { return this.project?.shop?.zone; }
+  get currencyLocked() {
+    return Boolean(this.project && (this.project.shop || this.months.length || this.drawerMonths.length || this.credit.length));
+  }
+  today(at = Date.now()) { return todayISO(new Date(at), this.timeZone); }
   async settleProject(){
     await Promise.all([...this.#writeQueues.values()]);
     await Promise.all([this.flushDraft(),this.flushStocktake()]);
@@ -796,6 +802,9 @@ class Store extends EventTarget {
   }
 
   async updateSettings(patch) {
+    if (patch.currency && patch.currency !== this.settings.currency && this.currencyLocked) {
+      throw new Error('The currency is fixed for this register.');
+    }
     const before = this.#snapshot();
     this.settings = { ...this.settings, ...patch };
     this.emit();
@@ -1937,7 +1946,7 @@ class Store extends EventTarget {
     }
 
     const now = Date.now();
-    const date = todayISO();
+    const date = this.today(now);
     const key = monthKeyOf(date);
     // The month's file may be unreachable - the first sale of a new month
     // during an outage. That can't stop the sale: it goes to the outbox, and
@@ -1975,6 +1984,7 @@ class Store extends EventTarget {
       number: this.settings.nextReceipt,
       date,
       at: now,
+      ...(this.timeZone ? { timeZone: this.timeZone } : {}),
       currency: this.settings.currency,
       pricesIncludeTax: !!this.settings.pricesIncludeTax,
       type: 'sale',
@@ -2073,7 +2083,8 @@ class Store extends EventTarget {
     // Registration numbers are part of the sale's legal identity: snapshotted
     // like names and rates, so a later edit can't rewrite an issued receipt.
     const registrations = cleanRegistrations(this.settings.registrations);
-    if (registrations.length) receipt.registrations = registrations;
+    if (this.project) receipt.issuer = cleanStoreText(this.settings);
+    if (this.project || registrations.length) receipt.registrations = registrations;
     // The customer, by reference and by value: the id links to the
     // directory, the copied name keeps history whole after any edit.
     const customer = customerId ? this.customer(customerId) : null;
@@ -2344,7 +2355,8 @@ class Store extends EventTarget {
     // The refund files under today's month; load it before numbering so
     // numbers already filed there (and in the original's month) floor the
     // counter the same way completeSale's do.
-    const refundDate = todayISO();
+    const at = Date.now();
+    const refundDate = this.today(at);
     const refundKey = monthKeyOf(refundDate);
     const refundMonth = await this.loadMonth(refundKey);
 
@@ -2366,7 +2378,8 @@ class Store extends EventTarget {
       id: uid(),
       number: this.settings.nextReceipt,
       date: refundDate,
-      at: Date.now(),
+      at,
+      ...(this.timeZone ? { timeZone: this.timeZone } : {}),
       // The original's currency and price mode, not today's settings: this is
       // that sale coming back, at the money it was rung up in.
       currency: original.currency || this.settings.currency,
@@ -2389,7 +2402,8 @@ class Store extends EventTarget {
     // A refund is its own customer-facing document; it carries the identity
     // in force on the day the money went back.
     const refundRegistrations = cleanRegistrations(this.settings.registrations);
-    if (refundRegistrations.length) receipt.registrations = refundRegistrations;
+    if (this.project) receipt.issuer = cleanStoreText(this.settings);
+    if (this.project || refundRegistrations.length) receipt.registrations = refundRegistrations;
     // The original's customer follows the money back, so their purchase
     // history nets out the same way reports do. A refund to store credit may
     // name one the sale never had: the credit has to belong to somebody.
@@ -2632,7 +2646,7 @@ class Store extends EventTarget {
   }
 
   /** Start a day with the cash put in the drawer. */
-  async openDrawer({ date = todayISO(), float = 0 } = {}) {
+  async openDrawer({ date = this.today(), float = 0 } = {}) {
     if (await this.drawerDay(date)) throw new Error('That day is already started.');
     return this.#writeDrawerDay({
       date,
@@ -2646,7 +2660,7 @@ class Store extends EventTarget {
    * Record cash in or out that isn't a sale. Sign carries direction: positive
    * into the drawer, negative out of it.
    */
-  async addCashMovement({ date = todayISO(), amount, reason = '' } = {}) {
+  async addCashMovement({ date = this.today(), amount, reason = '' } = {}) {
     const day = await this.drawerDay(date);
     if (!day) throw new Error('Start the day before recording cash movements.');
     if (day.close) throw new Error('That day is already closed.');
@@ -2664,7 +2678,7 @@ class Store extends EventTarget {
    * in the movement history: an unexplained drawer opening is what that
    * history exists to explain.
    */
-  async recordNoSale({ date = todayISO(), reason = '' } = {}) {
+  async recordNoSale({ date = this.today(), reason = '' } = {}) {
     const day = await this.drawerDay(date);
     if (!day) throw new Error('Start the day before opening the drawer.');
     if (day.close) throw new Error('That day is already closed.');
@@ -2681,7 +2695,7 @@ class Store extends EventTarget {
   }
 
   /** The day's takings, movements, and expected cash - what a Z-report needs. */
-  async drawerSummary(date = todayISO()) {
+  async drawerSummary(date = this.today()) {
     const [day, sales] = await Promise.all([this.drawerDay(date), this.salesInRange(date, date)]);
     return daySummary({ date, day, sales });
   }
@@ -2691,7 +2705,7 @@ class Store extends EventTarget {
    * the UI, and the whole summary is snapshotted so a later refund can't
    * rewrite a Z-report that has already been signed off.
    */
-  async closeDrawer({ date = todayISO(), counted } = {}) {
+  async closeDrawer({ date = this.today(), counted } = {}) {
     const day = await this.drawerDay(date);
     if (!day) throw new Error('That day was never started.');
     if (day.close) throw new Error('That day is already closed.');
@@ -2782,7 +2796,7 @@ class Store extends EventTarget {
    */
   async #appendStock(entries) {
     if (!entries.length) return;
-    const key = monthKeyOf(todayISO());
+    const key = monthKeyOf(this.today());
     const movements = await this.loadStockMonth(key);
     movements.unshift(...entries);
     try {
@@ -2841,7 +2855,7 @@ class Store extends EventTarget {
     /** Take the ledger line back out (best effort - a leftover would claim
         a change that didn't happen). */
     const removeLedgerLine = () => {
-      const key = monthKeyOf(todayISO());
+      const key = monthKeyOf(this.today());
       const cached = this.#stockCache.get(key);
       if (cached) {
         this.#stockCache.set(key, cached.filter((m) => m.id !== entry.id));
@@ -2865,7 +2879,7 @@ class Store extends EventTarget {
     if (landed !== entry.level) {
       // The ledger line must state the level the change actually landed on.
       entry.level = landed;
-      this.#persistStockMonth(monthKeyOf(todayISO())).catch(() => {});
+      this.#persistStockMonth(monthKeyOf(this.today())).catch(() => {});
     }
 
     const before = this.#snapshot();
@@ -3160,7 +3174,7 @@ class Store extends EventTarget {
     // first, while the levels are still what they were.
     await this.autoSnapshot('stocktake');
 
-    const date = todayISO();
+    const date = this.today();
     const key = monthKeyOf(date);
     const filed = await this.loadStocktakeMonth(key);
     // Another device may have posted this very session; posting it again
@@ -3224,7 +3238,7 @@ class Store extends EventTarget {
     const removeLedger = () => {
       if (!entries.length) return;
       const gone = new Set(entries.map((e) => e.id));
-      const monthKey = monthKeyOf(todayISO());
+      const monthKey = monthKeyOf(this.today());
       const cached = this.#stockCache.get(monthKey);
       if (!cached) return;
       this.#stockCache.set(monthKey, cached.filter((m) => !gone.has(m.id)));
@@ -3521,6 +3535,7 @@ class Store extends EventTarget {
    */
   async importAll(data, { snapshotReason = 'restore' } = {}) {
     if (data?.app !== 'point-of-sale' || !data.settings) throw new Error('Not a Point of Sale export.');
+    if (this.project) validateProjectLedger(data, this.project.shop ? this.settings.currency : undefined);
     // The one moment a shop most needs a way back is the moment it is least
     // likely to have made one. Best effort by design: a restore must not be
     // refused because the snapshot in front of it couldn't be written.

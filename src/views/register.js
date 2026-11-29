@@ -6,7 +6,7 @@ import {
   store, PAYMENT_METHODS, CASH_METHODS, CREDIT_METHOD, paymentMethodInfo,
   receiptChange, receiptTip, MAX_NOTE, cleanQuickNotes,
 } from '../lib/store.js';
-import { formatTime, formatAgo, todayISO, daysAgoISO } from '../lib/dates.js';
+import { formatTime, formatAgo, shiftDate } from '../lib/dates.js';
 import { formatMoney, parseAmount, discountTypeChoices } from '../lib/money.js';
 import {
   computeCart, changeDue, tenderSuggestions, validDiscount, discountCents, toCents, fromCents,
@@ -437,7 +437,7 @@ export function registerView() {
     btn.disabled = true;
     let sales;
     try {
-      sales = await store.salesInRange(daysAgoISO(29), todayISO());
+      sales = await store.salesInRange(shiftDate(store.today(), -29), store.today());
     } catch (err) {
       console.error(err);
       btn.disabled = false;
@@ -1297,7 +1297,7 @@ export function registerView() {
   });
 
   /** '14:32 · $8.50' - enough to recognize a sale without naming it. */
-  const autoLabel = (totals) => `${formatTime(Date.now())} · ${money(totals.total)}`;
+  const autoLabel = (totals) => `${formatTime(Date.now(), store.timeZone)} · ${money(totals.total)}`;
 
   function openHoldForm() {
     if (!cart.length) return;

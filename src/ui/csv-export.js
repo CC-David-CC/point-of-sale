@@ -14,7 +14,7 @@ import { receiptsCsv, lineItemsCsv, csvBlob, csvFilename } from '../lib/csv.js';
 import { todayISO, formatDay } from '../lib/dates.js';
 import { plural } from '../lib/util.js';
 
-export function openCsvExport({ from = todayISO(), to = todayISO() } = {}) {
+export function openCsvExport({ from = store.today(), to = store.today() } = {}) {
   let fromISO = from;
   let toISO = to;
   /** Receipts for the range currently in the inputs, or null while unknown. */
@@ -111,15 +111,15 @@ export function openCsvExport({ from = todayISO(), to = todayISO() } = {}) {
       el('div.field', {}, el('label.label', {}, 'To'), toInput)
     ),
     el('div.chip-row', {}, [
-      ['Today', () => [todayISO(), todayISO()]],
-      ['This month', () => [`${todayISO().slice(0, 7)}-01`, todayISO()]],
+      ['Today', () => [store.today(), store.today()]],
+      ['This month', () => [`${store.today().slice(0, 7)}-01`, store.today()]],
       ['Last month', () => {
-        const d = new Date();
+        const d = new Date(`${store.today()}T12:00:00`);
         const start = new Date(d.getFullYear(), d.getMonth() - 1, 1);
         const end = new Date(d.getFullYear(), d.getMonth(), 0);
         return [todayISO(start), todayISO(end)];
       }],
-      ['This year', () => [`${new Date().getFullYear()}-01-01`, todayISO()]],
+      ['This year', () => [`${store.today().slice(0, 4)}-01-01`, store.today()]],
     ].map(([label, range]) => el('button.chip', {
       type: 'button',
       onclick: () => {

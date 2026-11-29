@@ -30,9 +30,8 @@ function qtyText(line) {
 /**
  * receiptDoc(receipt, settings) → a flat, presentation-ready description.
  *
- * `settings` supplies the store's own details (name, address, footer), which
- * are current rather than snapshotted - a shop that moves wants its new
- * address on a reprint.
+ * `settings` supplies current branding and the details for older receipts.
+ * New WebOS receipts carry the issuer text recorded at checkout.
  */
 export function receiptDoc(receipt, settings = {}) {
   const money = (n) => formatMoney(n, receipt.currency);
@@ -51,7 +50,7 @@ export function receiptDoc(receipt, settings = {}) {
   if (refund && receipt.refundOfNumber !== undefined) {
     meta.push(`for receipt #${receipt.refundOfNumber}${receipt.refundOfDate ? ` · ${formatDayFull(receipt.refundOfDate)}` : ''}`);
   }
-  meta.push(`${formatDayFull(receipt.date)} · ${formatTime(receipt.at)}`);
+  meta.push(`${formatDayFull(receipt.date)} · ${formatTime(receipt.at, receipt.timeZone)}`);
   // The snapshotted name, never a directory lookup: history must read the
   // same after the customer is renamed or deleted.
   if (receipt.customerName) meta.push(`For ${receipt.customerName}`);
@@ -122,8 +121,8 @@ export function receiptDoc(receipt, settings = {}) {
     refund,
     voided: !!receipt.voidedAt,
     kind: refund ? 'REFUND' : null,
-    storeName: settings.storeName || 'Point of Sale',
-    address: settings.address || '',
+    storeName: (receipt.issuer?.storeName ?? settings.storeName) || 'Point of Sale',
+    address: receipt.issuer?.address ?? settings.address ?? '',
     // Current, not snapshotted: inline images would bloat every month file,
     // and a reprint wearing the store's current mark is what a reprint is.
     logo: settings.logo || null,
@@ -138,6 +137,6 @@ export function receiptDoc(receipt, settings = {}) {
     // then - this line is the reminder the cardboard card used to be.
     loyalty: receipt.loyalty && !refund ? progressText(receipt.loyalty, money) : '',
     reward: receipt.reward ? `${receipt.reward.name} · −${money(receipt.reward.value)}` : '',
-    footer: settings.receiptFooter || '',
+    footer: receipt.issuer?.receiptFooter ?? settings.receiptFooter ?? '',
   };
 }

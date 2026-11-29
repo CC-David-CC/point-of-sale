@@ -137,6 +137,39 @@ svg {
   min-width: 0;
 }
 
+.shop-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-bottom: 14px;
+}
+
+.shop-tools > .select {
+  width: auto;
+  max-width: 100%;
+}
+
+.shop-form {
+  display: grid;
+  gap: 12px;
+}
+
+.shop-report-scroll {
+  overflow-x: auto;
+}
+
+.shop-report-scroll table {
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+
+.shop-report-scroll :is(th, td) {
+  padding: 8px;
+  border-bottom: 1px solid var(--hairline);
+  text-align: left;
+}
+
 .view {
   animation: view-in 0.28s var(--ease-spring);
 }
