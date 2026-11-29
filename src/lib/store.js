@@ -2153,7 +2153,8 @@ class Store extends EventTarget {
 
     // Known to be offline, or the month couldn't even be read: don't make the
     // customer wait on a request that is going to fail.
-    if (!sales || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    // The WebOS journal is local even when the browser has no network.
+    if (!sales || (!this.project && typeof navigator !== 'undefined' && navigator.onLine === false)) {
       try {
         queue();
       } catch (err) {
