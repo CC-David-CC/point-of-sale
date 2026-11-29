@@ -291,6 +291,18 @@ function isMissingFileError(err) {
 }
 
 class Store extends EventTarget {
+  constructor(project) {
+    super();
+    this.project=project;
+    this.outbox=new Outbox('anon',project?.cache);
+  }
+  get records(){return this.project?.records ?? globalThis.puter.kv;}
+  get files(){return this.project?.files ?? globalThis.puter.fs;}
+  get cache(){return this.project?.cache ?? globalThis.localStorage;}
+  async settleProject(){
+    await Promise.all([...this.#writeQueues.values()]);
+    await Promise.all([this.flushDraft(),this.flushStocktake()]);
+  }
   settings = null;
   products = [];
   categories = [];
@@ -342,7 +354,7 @@ class Store extends EventTarget {
   /** Account-scoped localStorage key marking when a draft was last spent. */
   #draftSpentKey = 'pos:draft-spent:v1:anon';
   /** Sales finished locally that haven't reached the cloud yet. */
-  outbox = new Outbox();
+  outbox;
   #syncing = null;
   #syncFailed = false;
   /** True when a post-sale settings/products write failed and needs a retry. */
@@ -360,7 +372,7 @@ class Store extends EventTarget {
   #corruptKv = new Set();
 
   async #kvGet(key, fallback) {
-    const raw = await puter.kv.get(key);
+    const raw = await this.records.get(key);
     if (raw === null || raw === undefined) return fallback;
     if (typeof raw === 'string') {
       try {
@@ -372,7 +384,7 @@ class Store extends EventTarget {
         // cement the loss, and remember which keys must not be auto-seeded.
         console.error(`Unreadable value under ${key}; a copy was preserved`, err);
         this.#corruptKv.add(key);
-        puter.kv.set(`${key}:corrupt:${Date.now()}`, raw).catch(() => {});
+        this.records.set(`${key}:corrupt:${Date.now()}`, raw).catch(() => {});
         return fallback;
       }
     }
@@ -381,7 +393,7 @@ class Store extends EventTarget {
 
   async #kvSet(key, value) {
     if (key !== KV.products) {
-      await puter.kv.set(key, JSON.stringify(value));
+      await this.records.set(key, JSON.stringify(value));
       return;
     }
     // Any products write built from live state carries every stock move
@@ -389,7 +401,7 @@ class Store extends EventTarget {
     // payload was built. (importAll passes a new dataset instead - it also
     // clears the debt outright, so over-settling here is harmless.)
     const settled = this.#stockDebt.map((e) => e.id);
-    await puter.kv.set(key, JSON.stringify(value));
+    await this.records.set(key, JSON.stringify(value));
     if (settled.length) this.#dropStockDebt(settled);
   }
 
@@ -412,7 +424,7 @@ class Store extends EventTarget {
 
   #readStockDebt() {
     try {
-      const parsed = JSON.parse(localStorage.getItem(this.#stockDebtKey));
+      const parsed = JSON.parse(this.cache.getItem(this.#stockDebtKey));
       return Array.isArray(parsed)
         ? parsed.filter((e) => e && e.id && Array.isArray(e.deltas))
         : [];
@@ -424,9 +436,9 @@ class Store extends EventTarget {
   #writeStockDebt() {
     try {
       if (this.#stockDebt.length) {
-        localStorage.setItem(this.#stockDebtKey, JSON.stringify(this.#stockDebt));
+        this.cache.setItem(this.#stockDebtKey, JSON.stringify(this.#stockDebt));
       } else {
-        localStorage.removeItem(this.#stockDebtKey);
+        this.cache.removeItem(this.#stockDebtKey);
       }
     } catch { /* degraded: a reload may then trust the cloud's stale levels */ }
   }
@@ -520,7 +532,7 @@ class Store extends EventTarget {
    */
   #useScope(scope) {
     this.#scope = scope;
-    this.outbox = new Outbox(scope);
+    this.outbox = new Outbox(scope,this.project?.cache);
     this.#draftSpentKey = `pos:draft-spent:v1:${scope}`;
     this.#stockDebtKey = `pos:stock-debt:v1:${scope}`;
     this.#stocktakePostedKey = `pos:stocktake-posted:v1:${scope}`;
@@ -528,7 +540,7 @@ class Store extends EventTarget {
   }
 
   async init() {
-    this.user = await puter.auth.getUser().catch(() => null);
+    this.user = this.project ? this.project.user : await puter.auth.getUser().catch(() => null);
     this.#useScope(this.user?.uuid || this.user?.username || 'anon');
     this.#stockDebt = this.#readStockDebt();
     const [settings, products, categories, taxes, discounts, customers, credit, months, holds, draft, drawers, stockMonths, stocktake, stocktakeMonths, snapshots] = await Promise.all([
@@ -636,7 +648,7 @@ class Store extends EventTarget {
   async #rebuildMonthIndexes() {
     let names = [];
     try {
-      const entries = await puter.fs.readdir(DATA_DIR);
+      const entries = await this.files.readdir(DATA_DIR);
       names = (Array.isArray(entries) ? entries : []).map((e) => String(e?.name ?? ''));
     } catch {
       return;   // can't list: the write-time read-merge still guards the files
@@ -678,7 +690,7 @@ class Store extends EventTarget {
     if (!this.settings) return;   // nothing worth snapshotting before init
     this.#bootCacheSavedAt = Date.now();
     try {
-      localStorage.setItem(BOOT_CACHE_KEY, JSON.stringify({
+      this.cache.setItem(BOOT_CACHE_KEY, JSON.stringify({
         savedAt: Date.now(),
         // The snapshot names its account, so a later offline boot queues
         // sales into the outbox that account's sync will actually drain.
@@ -715,7 +727,7 @@ class Store extends EventTarget {
   initFromBootCache() {
     let snap = null;
     try {
-      snap = JSON.parse(localStorage.getItem(BOOT_CACHE_KEY));
+      snap = JSON.parse(this.cache.getItem(BOOT_CACHE_KEY));
     } catch {
       return false;
     }
@@ -778,7 +790,7 @@ class Store extends EventTarget {
     clearTimeout(this.#bootCacheTimer);
     this.#bootCacheTimer = null;
     try {
-      localStorage.removeItem(BOOT_CACHE_KEY);
+      this.cache.removeItem(BOOT_CACHE_KEY);
     } catch { /* storage unavailable - nothing lives there either */ }
   }
 
@@ -1085,7 +1097,7 @@ class Store extends EventTarget {
     const photoFile = photoPath(id);
     const purge = target?.photo && photoFile
       ? setTimeout(() => {
-        if (!this.product(id)) puter.fs.delete(photoFile).catch(() => {});
+        if (!this.product(id)) this.files.delete(photoFile).catch(() => {});
       }, PHOTO_PURGE_DELAY_MS)
       : null;
     return {
@@ -1116,7 +1128,7 @@ class Store extends EventTarget {
     if (!product) throw new Error('That product is no longer here.');
     const path = photoPath(id);
     if (!path) throw new Error('This product can’t hold a photo.');
-    await puter.fs.write(path, blob, { createMissingParents: true });
+    await this.files.write(path, blob, { createMissingParents: true });
     const before = this.#snapshot();
     this.products = this.products.map((p) => (p.id === id ? { ...p, photo: Date.now() } : p));
     this.emit();
@@ -1131,7 +1143,7 @@ class Store extends EventTarget {
     this.emit();
     await this.#commit(before, [KV.products]);
     const path = photoPath(id);
-    if (path) puter.fs.delete(path).catch(() => {});
+    if (path) this.files.delete(path).catch(() => {});
   }
 
   /**
@@ -1145,7 +1157,7 @@ class Store extends EventTarget {
     const path = photoPath(product.id);
     if (!path) return null;
     try {
-      return await puter.fs.read(path);
+      return await this.files.read(path);
     } catch (err) {
       if (isMissingFileError(err)) return null;
       throw err;
@@ -1569,6 +1581,7 @@ class Store extends EventTarget {
    * toast per missed autosave would be noise.
    */
   queueDraft(draft) {
+    if (this.project) this.dispatchEvent(new Event('project-edit'));
     this.draft = draft ? { ...draft, savedAt: Date.now() } : null;
     const since = Date.now() - this.#draftFlushedAt;
     if (since >= DRAFT_MIN_INTERVAL_MS) {
@@ -1582,7 +1595,7 @@ class Store extends EventTarget {
   /** When a draft was last spent by a completed sale on this device, or 0. */
   #draftSpentAt() {
     try {
-      return Number(localStorage.getItem(this.#draftSpentKey)) || 0;
+      return Number(this.cache.getItem(this.#draftSpentKey)) || 0;
     } catch {
       return 0;
     }
@@ -1599,7 +1612,7 @@ class Store extends EventTarget {
     this.#draftTimer = null;
     this.draft = null;
     try {
-      localStorage.setItem(this.#draftSpentKey, String(at));
+      this.cache.setItem(this.#draftSpentKey, String(at));
     } catch { /* the KV clear below still covers the common case */ }
     this.#kvSet(KV.draft, null).catch(() => {});
   }
@@ -1626,7 +1639,7 @@ class Store extends EventTarget {
       let sales = [];
       if (this.months.includes(key)) {
         try {
-          const blob = await puter.fs.read(monthPath(key));
+          const blob = await this.files.read(monthPath(key));
           const text = await blob.text();
           let parsed = null;
           try {
@@ -1646,7 +1659,7 @@ class Store extends EventTarget {
             const damage = new Error(`Unreadable ${monthPath(key)}`);
             console.error(`Unreadable ${monthPath(key)}; preserving a copy`);
             try {
-              await puter.fs.write(`${monthPath(key)}.corrupt-${Date.now()}`, text, { createMissingParents: true });
+              await this.files.write(`${monthPath(key)}.corrupt-${Date.now()}`, text, { createMissingParents: true });
             } catch {
               throw damage;
             }
@@ -1733,7 +1746,7 @@ class Store extends EventTarget {
     if (this.#diskConfirmed.has(tag)) return;
     let text = null;
     try {
-      const blob = await puter.fs.read(path);
+      const blob = await this.files.read(path);
       text = await blob.text();
     } catch (err) {
       if (!isMissingFileError(err)) throw err;
@@ -1754,7 +1767,7 @@ class Store extends EventTarget {
       }
     } else {
       console.error(`Unreadable ${path}; preserving a copy`);
-      await puter.fs.write(`${path}.corrupt-${Date.now()}`, text, { createMissingParents: true });
+      await this.files.write(`${path}.corrupt-${Date.now()}`, text, { createMissingParents: true });
     }
     this.#diskConfirmed.add(tag);
   }
@@ -1788,7 +1801,7 @@ class Store extends EventTarget {
       const cached = this.#saleCache.get(key) || [];
       await this.#absorbUnreadFile(`sales:${key}`, monthPath(key), cached, (s) => s?.id, byNewest);
       const sales = cached.filter((s) => !s.pendingSync);
-      return puter.fs.write(monthPath(key), JSON.stringify(sales), { createMissingParents: true });
+      return this.files.write(monthPath(key), JSON.stringify(sales), { createMissingParents: true });
     });
   }
 
@@ -2231,7 +2244,7 @@ class Store extends EventTarget {
           await this.#queueWrite(key, async () => {
             let onDisk = [];
             try {
-              const blob = await puter.fs.read(monthPath(key));
+              const blob = await this.files.read(monthPath(key));
               const text = await blob.text();
               let parsed = null;
               try {
@@ -2245,7 +2258,7 @@ class Store extends EventTarget {
                 // jam on them forever. A failed park propagates and the
                 // sales stay safely queued.
                 console.error(`Unreadable ${monthPath(key)}; preserving a copy`);
-                await puter.fs.write(`${monthPath(key)}.corrupt-${Date.now()}`, text, { createMissingParents: true });
+                await this.files.write(`${monthPath(key)}.corrupt-${Date.now()}`, text, { createMissingParents: true });
               }
             } catch (err) {
               if (!isMissingFileError(err)) throw err;
@@ -2255,7 +2268,7 @@ class Store extends EventTarget {
               .filter((r) => !known.has(r.id))
               .map(({ pendingSync, ...rest }) => rest);
             const merged = [...onDisk, ...additions].sort(byNewest);
-            await puter.fs.write(monthPath(key), JSON.stringify(merged), { createMissingParents: true });
+            await this.files.write(monthPath(key), JSON.stringify(merged), { createMissingParents: true });
             // This read is ground truth for the session: anything on disk
             // the cache never saw (a month the index lost track of) is
             // folded in, so a later ordinary write can't drop it.
@@ -2537,7 +2550,7 @@ class Store extends EventTarget {
       let days = [];
       if (this.drawerMonths.includes(key)) {
         try {
-          const blob = await puter.fs.read(drawerPath(key));
+          const blob = await this.files.read(drawerPath(key));
           const parsed = JSON.parse(await blob.text());
           // Wrong shape fails closed like a parse error: reading it as an
           // empty month would let the next drawer write replace the file.
@@ -2590,7 +2603,7 @@ class Store extends EventTarget {
       const cached = this.#drawerCache.get(key) || [];
       await this.#absorbUnreadFile(`drawer:${key}`, drawerPath(key), cached,
         (d) => d?.date, (a, b) => (a.date < b.date ? 1 : -1));
-      return puter.fs.write(drawerPath(key), JSON.stringify(cached), { createMissingParents: true });
+      return this.files.write(drawerPath(key), JSON.stringify(cached), { createMissingParents: true });
     });
   }
 
@@ -2722,7 +2735,7 @@ class Store extends EventTarget {
       let movements = [];
       if (this.stockMonths.includes(key)) {
         try {
-          const blob = await puter.fs.read(stockPath(key));
+          const blob = await this.files.read(stockPath(key));
           const parsed = JSON.parse(await blob.text());
           // Wrong shape fails closed, like the drawer months: an "empty"
           // read here would cost the ledger its file on the next write.
@@ -2756,7 +2769,7 @@ class Store extends EventTarget {
       const cached = this.#stockCache.get(key) || [];
       await this.#absorbUnreadFile(`stock:${key}`, stockPath(key), cached,
         (m) => m?.id, (a, b) => (b.at || 0) - (a.at || 0));
-      return puter.fs.write(stockPath(key), JSON.stringify(cached), { createMissingParents: true });
+      return this.files.write(stockPath(key), JSON.stringify(cached), { createMissingParents: true });
     });
   }
 
@@ -2872,7 +2885,7 @@ class Store extends EventTarget {
 
   #postedStocktakeIds() {
     try {
-      const list = JSON.parse(localStorage.getItem(this.#stocktakePostedKey));
+      const list = JSON.parse(this.cache.getItem(this.#stocktakePostedKey));
       return Array.isArray(list) ? list.filter((id) => typeof id === 'string') : [];
     } catch {
       return [];
@@ -2888,7 +2901,7 @@ class Store extends EventTarget {
   #markStocktakePosted(id) {
     try {
       const list = [...this.#postedStocktakeIds().filter((x) => x !== id), id].slice(-20);
-      localStorage.setItem(this.#stocktakePostedKey, JSON.stringify(list));
+      this.cache.setItem(this.#stocktakePostedKey, JSON.stringify(list));
     } catch { /* the month-file check in postStocktake still guards it */ }
   }
 
@@ -3072,7 +3085,7 @@ class Store extends EventTarget {
       let records = [];
       if (this.stocktakeMonths.includes(key)) {
         try {
-          const blob = await puter.fs.read(stocktakePath(key));
+          const blob = await this.files.read(stocktakePath(key));
           const parsed = JSON.parse(await blob.text());
           // Wrong shape fails closed, like the drawer and ledger months: an
           // "empty" read would cost the file its history on the next write.
@@ -3106,7 +3119,7 @@ class Store extends EventTarget {
       const cached = this.#stocktakeCache.get(key) || [];
       await this.#absorbUnreadFile(`stocktake:${key}`, stocktakePath(key), cached,
         (r) => r?.id, (a, b) => (b.at || 0) - (a.at || 0));
-      return puter.fs.write(stocktakePath(key), JSON.stringify(cached), { createMissingParents: true });
+      return this.files.write(stocktakePath(key), JSON.stringify(cached), { createMissingParents: true });
     });
   }
 
@@ -3278,7 +3291,7 @@ class Store extends EventTarget {
 
   snapshotError() {
     try {
-      const saved = JSON.parse(localStorage.getItem(this.#snapshotErrorKey));
+      const saved = JSON.parse(this.cache.getItem(this.#snapshotErrorKey));
       return saved && saved.at ? { at: Number(saved.at), why: String(saved.why || '') } : null;
     } catch {
       return null;
@@ -3287,9 +3300,9 @@ class Store extends EventTarget {
 
   #noteSnapshotError(err) {
     try {
-      if (!err) localStorage.removeItem(this.#snapshotErrorKey);
+      if (!err) this.cache.removeItem(this.#snapshotErrorKey);
       else {
-        localStorage.setItem(this.#snapshotErrorKey, JSON.stringify({
+        this.cache.setItem(this.#snapshotErrorKey, JSON.stringify({
           at: Date.now(),
           why: String(err.message || err).slice(0, 120),
         }));
@@ -3323,7 +3336,7 @@ class Store extends EventTarget {
     const data = await this.exportAll();
     const json = JSON.stringify(data);
     const bytes = new TextEncoder().encode(json).length;
-    await puter.fs.write(path, json, { createMissingParents: true });
+    await this.files.write(path, json, { createMissingParents: true });
 
     const entry = {
       file,
@@ -3362,7 +3375,7 @@ class Store extends EventTarget {
     this.emit();
     await Promise.all(prune.map((entry) => {
       const path = snapshotPath(entry.file);
-      return path ? puter.fs.delete(path).catch(() => {}) : null;
+      return path ? this.files.delete(path).catch(() => {}) : null;
     }));
   }
 
@@ -3406,7 +3419,7 @@ class Store extends EventTarget {
   async readSnapshot(file) {
     const path = snapshotPath(file);
     if (!path) throw new Error('That restore point is no longer here.');
-    const blob = await puter.fs.read(path);
+    const blob = await this.files.read(path);
     return JSON.parse(await blob.text());
   }
 
@@ -3423,7 +3436,7 @@ class Store extends EventTarget {
       throw err;
     }
     const path = snapshotPath(file);
-    if (path) await puter.fs.delete(path).catch(() => {});
+    if (path) await this.files.delete(path).catch(() => {});
   }
 
   /* ---------- Whole-dataset import/export (sample data, backups) ---------- */
@@ -3648,10 +3661,10 @@ class Store extends EventTarget {
     // settings go last, so the currency, the receipt counter, and the
     // sample banner describe data that actually exists.
     await Promise.all([
-      ...newMonths.map((k) => puter.fs.write(monthPath(k), JSON.stringify(restored[k]), { createMissingParents: true })),
-      ...newDrawerMonths.map((k) => puter.fs.write(drawerPath(k), JSON.stringify(restoredDrawers[k]), { createMissingParents: true })),
-      ...newStockMonths.map((k) => puter.fs.write(stockPath(k), JSON.stringify(restoredStock[k]), { createMissingParents: true })),
-      ...newCountMonths.map((k) => puter.fs.write(stocktakePath(k), JSON.stringify(restoredCounts[k]), { createMissingParents: true })),
+      ...newMonths.map((k) => this.files.write(monthPath(k), JSON.stringify(restored[k]), { createMissingParents: true })),
+      ...newDrawerMonths.map((k) => this.files.write(drawerPath(k), JSON.stringify(restoredDrawers[k]), { createMissingParents: true })),
+      ...newStockMonths.map((k) => this.files.write(stockPath(k), JSON.stringify(restoredStock[k]), { createMissingParents: true })),
+      ...newCountMonths.map((k) => this.files.write(stocktakePath(k), JSON.stringify(restoredCounts[k]), { createMissingParents: true })),
     ]);
     await Promise.all([
       this.#kvSet(KV.months, newMonths),
@@ -3674,10 +3687,10 @@ class Store extends EventTarget {
     // Old month files not in the new dataset are best-effort deletes: the
     // index no longer references them, so a failure only leaves orphans.
     await Promise.all([
-      ...staleMonths.map((k) => puter.fs.delete(monthPath(k)).catch(() => {})),
-      ...staleDrawerMonths.map((k) => puter.fs.delete(drawerPath(k)).catch(() => {})),
-      ...staleStockMonths.map((k) => puter.fs.delete(stockPath(k)).catch(() => {})),
-      ...staleCountMonths.map((k) => puter.fs.delete(stocktakePath(k)).catch(() => {})),
+      ...staleMonths.map((k) => this.files.delete(monthPath(k)).catch(() => {})),
+      ...staleDrawerMonths.map((k) => this.files.delete(drawerPath(k)).catch(() => {})),
+      ...staleStockMonths.map((k) => this.files.delete(stockPath(k)).catch(() => {})),
+      ...staleCountMonths.map((k) => this.files.delete(stocktakePath(k)).catch(() => {})),
     ]);
 
     this.#loadGen++;
@@ -3733,5 +3746,6 @@ class Store extends EventTarget {
   }
 }
 
-export const store = new Store();
+export let store = new Store();
+export function useStore(next){store=next;}
 export { Store };

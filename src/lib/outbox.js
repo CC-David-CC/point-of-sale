@@ -38,14 +38,15 @@ export function isTransportError(err) {
 
 export class Outbox {
   /** @param {string} scope - account-scoped suffix for the storage key. */
-  constructor(scope = 'anon') {
+  constructor(scope = 'anon', storage) {
+    this.storage=storage;
     this.key = `${PREFIX}:${scope}`;
     this.entries = this.#read();
   }
 
   #read() {
     try {
-      const raw = localStorage.getItem(this.key);
+      const raw = (this.storage ?? globalThis.localStorage).getItem(this.key);
       const parsed = raw ? JSON.parse(raw) : null;
       if (!Array.isArray(parsed)) return [];
       return parsed.filter((e) => e && e.monthKey && e.receipt?.id);
@@ -56,7 +57,7 @@ export class Outbox {
 
   #write() {
     try {
-      localStorage.setItem(this.key, JSON.stringify(this.entries));
+      (this.storage ?? globalThis.localStorage).setItem(this.key, JSON.stringify(this.entries));
       return true;
     } catch (err) {
       // A full or unavailable store must not pretend the sale is safe.
@@ -119,7 +120,7 @@ export class Outbox {
   clear() {
     this.entries = [];
     try {
-      localStorage.removeItem(this.key);
+      (this.storage ?? globalThis.localStorage).removeItem(this.key);
     } catch { /* nothing more we can do */ }
   }
 }

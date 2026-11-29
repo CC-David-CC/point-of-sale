@@ -86,3 +86,8 @@ export function dressDot(dot, product) {
     dot.append(el('img.dot-photo', { src: url, alt: '' }));
   });
 }
+
+export function clearProjectPhotos(){
+  for(const pending of cache.values())pending.then(url=>{if(url)URL.revokeObjectURL(url);});
+  cache.clear();
+}

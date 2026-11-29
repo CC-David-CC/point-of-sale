@@ -1,0 +1,8 @@
+{
+  "id": "point-of-sale",
+  "name": "Point of Sale",
+  "entry": "index.mjs",
+  "extension": ".posregister",
+  "schema": "point-of-sale/1",
+  "scopedStorage": true
+}

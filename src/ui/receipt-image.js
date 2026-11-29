@@ -31,6 +31,7 @@ const font = (weight, size) => `${weight} ${size}px ${FONT}`;
 /** Whether this browser can hand a file to another app. */
 export function canShareFiles() {
   try {
+    if (import.meta.env?.PROD) return false;
     if (typeof navigator === 'undefined' || !navigator.canShare || !navigator.share) return false;
     const probe = new File(['x'], 'probe.png', { type: 'image/png' });
     return navigator.canShare({ files: [probe] });

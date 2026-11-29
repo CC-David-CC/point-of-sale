@@ -2103,7 +2103,7 @@ export function registerView() {
         // The paper and the drawer, after the success screen is up: a sale is
         // recorded whatever the hardware does, and the cashier should never
         // be waiting on a printer to serve the next customer.
-        afterSaleHardware(receipt, payments);
+        if (!store.project) afterSaleHardware(receipt, payments);
       } catch (err) {
         console.error(err);
         completing = false;

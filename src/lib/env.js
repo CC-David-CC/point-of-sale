@@ -4,6 +4,7 @@
  * offers sign-out there.
  */
 export function puterEnv() {
+  if (import.meta.env?.PROD) return 'app';
   return typeof puter !== 'undefined' ? puter.env : 'web';
 }
 

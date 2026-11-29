@@ -28,14 +28,14 @@ export function mountShell(appRoot) {
   const sampleBanner = el('div');
   const viewWrap = el('div');
   // Above every view, so "is that sale saved?" is answered wherever you are.
-  const sync = syncStatusBar();
+  const sync = store.project ? {node:document.createDocumentFragment(),destroy(){}} : syncStatusBar();
   const main = el('main.main', { id: 'main' }, sync.node, sampleBanner, viewWrap);
   let currentView = null;
 
   /* Sample-data banner: always visible while exploring, one-tap wipe. */
   function renderSampleBanner() {
     clear(sampleBanner);
-    if (!store.settings.sampleData) return;
+    if (import.meta.env.PROD || !store.settings.sampleData) return;
     sampleBanner.append(el('div.sample-banner', {},
       el('span.sample-banner-ic', { html: icon('sparkle', 14, 2.2) }),
       el('span.grow', {}, 'Sample data: explore freely, nothing here is yours'),
@@ -156,4 +156,9 @@ export function mountShell(appRoot) {
   clear(appRoot);
   appRoot.append(el('div.shell', {}, sidebar, main, tabbar));
   renderView();
+  return () => {
+    window.removeEventListener('hashchange',renderView);sync.destroy();currentView?.destroy?.();
+    store.removeEventListener('change',renderSampleBanner);store.removeEventListener('change',renderStoreName);
+    closeAllModals();
+  };
 }

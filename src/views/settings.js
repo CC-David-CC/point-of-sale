@@ -1355,7 +1355,7 @@ function buildSettings() {
         el('p.view-sub', {}, store.user?.username ? `Signed in as ${store.user.username}` : ''))
     ),
     storeCard, appearanceCard, taxCard, discCard, loyaltyCard, notesCard,
-    tipsCard, printerCard, catalogCard, pinCard, snapshotCard, dataCard
+    tipsCard, store.project ? null : printerCard, catalogCard, store.project ? null : pinCard, snapshotCard, store.project ? null : dataCard
   );
 
   /** The catalog count in the card's footnote follows the catalog. */
