@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { installMockPuter } from './helpers/mock-puter.js';
+import { installRegisterFixture } from './helpers/register-workspace.js';
 import {
   Store, receiptPayments, paymentKindOf, receiptChange, receiptTip, paymentMethodInfo,
 } from '../src/lib/store.js';
@@ -15,8 +15,8 @@ let store;
 const lines = [{ productId: null, name: 'Panini', unitPrice: 11.5, qty: 3, taxRate: 0, taxName: '', discount: null }];
 
 beforeEach(async () => {
-  mock = installMockPuter();
-  store = new Store();
+  mock = installRegisterFixture();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 
@@ -121,7 +121,7 @@ describe('split payments', () => {
     const r = await store.completeSale({
       lines, payments: [{ method: 'cash', amount: 20, tendered: 20 }, { method: 'card', amount: 14.5 }],
     });
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     const stored = (await reloaded.loadMonth(r.date.slice(0, 7)))[0];
     expect(stored.payments).toEqual(r.payments);

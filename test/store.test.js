@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { installMockPuter } from './helpers/mock-puter.js';
+import { installRegisterFixture } from './helpers/register-workspace.js';
 import { Store } from '../src/lib/store.js';
 import { monthKeyOf, todayISO } from '../src/lib/dates.js';
 
@@ -7,8 +7,8 @@ let mock;
 let store;
 
 beforeEach(async () => {
-  mock = installMockPuter();
-  store = new Store();
+  mock = installRegisterFixture();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 
@@ -26,7 +26,7 @@ describe('init', () => {
 
   it('reads back what it wrote', async () => {
     await store.updateSettings({ storeName: 'Test Shop', currency: 'EUR' });
-    const second = new Store();
+    const second = new Store(undefined, globalThis.posFixture.adapter);
     await second.init();
     expect(second.settings.storeName).toBe('Test Shop');
     expect(second.settings.currency).toBe('EUR');
@@ -42,7 +42,7 @@ describe('the month index', () => {
       '2026-07', '../../../secret', '2026-13', 'nonsense', '2026-08',
     ]));
     mock.kv.set('pos:drawers:v1', JSON.stringify(['../../../secret', '2026-08']));
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     expect(fresh.months).toEqual(['2026-08', '2026-07']);
     expect(fresh.drawerMonths).toEqual(['2026-08']);
@@ -57,7 +57,7 @@ describe('an unreadable kv value', () => {
     await store.updateSettings({ storeName: 'Corner Roast' });
     mock.kv.set('pos:settings:v1', '{"storeName":"Corner Ro');   // truncated
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     expect(fresh.settings.storeName).toBe('');   // defaults, not a crash
 
@@ -137,7 +137,7 @@ describe('catalog', () => {
  */
 describe('a rejected write leaves nothing behind', () => {
   const fresh = async () => {
-    const other = new Store();
+    const other = new Store(undefined, globalThis.posFixture.adapter);
     await other.init();
     return other;
   };
@@ -396,7 +396,7 @@ describe('completeSale', () => {
       JSON.stringify([{ id: 'old', number: 1003, date: `${prevKey}-15`, at: 1, total: 5, lines: [] }]));
     mock.kv.set('pos:months:v1', JSON.stringify([prevKey]));
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     expect(fresh.settings.nextReceipt).toBe(1001);   // the stale counter came back
 
@@ -411,7 +411,7 @@ describe('completeSale', () => {
     // being lost while the month file landed, then the app reloading.
     const stored = JSON.parse(mock.kv.get('pos:settings:v1'));
     mock.kv.set('pos:settings:v1', JSON.stringify({ ...stored, nextReceipt: 1001 }));
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     expect(fresh.settings.nextReceipt).toBe(1001);   // the stale counter came back
 
@@ -429,7 +429,7 @@ describe('a damaged month file', () => {
     const path = `pos-data/sales-${monthKeyOf(first.date)}.json`;
     mock.files.set(path, '[{"id":"x", tru');   // the cloud copy got truncated
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     const sale = await fresh.completeSale({ lines, payment: { method: 'card' } });
     expect(sale.number).toBe(1002);
@@ -446,7 +446,7 @@ describe('a damaged month file', () => {
     const path = `pos-data/sales-${monthKeyOf(first.date)}.json`;
     mock.files.set(path, '[{"id":"x", tru');
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     mock.failNextFsWrite();
     await expect(fresh.completeSale({ lines, payment: { method: 'card' } })).rejects.toThrow();
@@ -460,7 +460,7 @@ describe('a damaged month file', () => {
     const path = `pos-data/sales-${monthKeyOf(first.date)}.json`;
     mock.files.set(path, '{"sales":[{"id":"x"}]}');   // hand-wrapped by mistake
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     const sale = await fresh.completeSale({ lines, payment: { method: 'card' } });
 
@@ -475,7 +475,7 @@ describe('a damaged month file', () => {
     const path = `pos-data/drawer-${monthKeyOf(today)}.json`;
     mock.files.set(path, '{"days":[]}');
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await expect(fresh.drawerDay(today)).rejects.toThrow();
     await expect(fresh.addCashMovement({ date: today, amount: 5 })).rejects.toThrow();
@@ -499,7 +499,7 @@ describe('a lost or damaged month index', () => {
     mock.kv.set('pos:months:v1', '["2026-0');       // truncated
     mock.kv.set('pos:drawers:v1', '{oops');
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     expect(fresh.months).toContain(monthKeyOf(first.date));
     expect(fresh.drawerMonths).toContain(monthKeyOf(first.date));
@@ -513,7 +513,7 @@ describe('a lost or damaged month index', () => {
     const first = await store.completeSale({ lines, payment: { method: 'card' } });
     mock.kv.delete('pos:months:v1');                // lost outright, not damaged
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     expect(fresh.months).toHaveLength(0);           // the index really is gone
     const second = await fresh.completeSale({ lines, payment: { method: 'card' } });
@@ -530,7 +530,7 @@ describe('a lost or damaged month index', () => {
     await store.openDrawer({ date: past, float: 100 });
     mock.kv.delete('pos:drawers:v1');
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.openDrawer({ date: '2026-01-09', float: 80 });
 
@@ -668,7 +668,7 @@ describe('customers', () => {
     await store.addCustomer({ name: 'Maya' });
     const data = await store.exportAll();
     expect(data.customers).toHaveLength(1);
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.importAll(data);
     expect(fresh.customers).toHaveLength(1);
@@ -724,9 +724,9 @@ describe('stock adjustments and the movement ledger', () => {
 
     let release;
     const gate = new Promise((r) => { release = r; });
-    const realWrite = puter.fs.write;
+    const realWrite = posFixture.fs.write;
     let held = false;
-    puter.fs.write = async (path, data) => {
+    posFixture.fs.write = async (path, data) => {
       if (stockPath(path) && !held) { held = true; await gate; }
       return realWrite(path, data);
     };
@@ -737,7 +737,7 @@ describe('stock adjustments and the movement ledger', () => {
     expect(store.product(p.id).stock).toBe(3);                  // the sale sold 2
     release();
     const entry = await adjusting;
-    puter.fs.write = realWrite;
+    posFixture.fs.write = realWrite;
 
     expect(store.product(p.id).stock).toBe(6);                  // 3 + 3, not 5 + 3
     expect(entry.level).toBe(6);                                // the ledger tells the truth
@@ -770,7 +770,7 @@ describe('stock adjustments and the movement ledger', () => {
     const data = await store.exportAll();
     expect(Object.values(data.stockMovements).flat()).toHaveLength(1);
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.importAll(data);
     const moves = await fresh.stockMovementsFor(p.id);
@@ -807,7 +807,7 @@ describe('import/export', () => {
     const data = await store.exportAll();
     expect(data.app).toBe('point-of-sale');
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.importAll(data);
     expect(fresh.products).toHaveLength(1);
@@ -961,7 +961,7 @@ describe('import/export', () => {
     await store.addCustomer({ name: 'Maya Lindqvist', phone: '555-0142' });
     const backup = await store.exportAll();
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.importAll(backup);
     expect(fresh.product(p.id)).toEqual(store.product(p.id));
@@ -986,7 +986,7 @@ describe('import/export', () => {
 
   it('heals a corrupted stored counter on boot', async () => {
     mock.kv.set('pos:settings:v1', JSON.stringify({ ...store.settings, nextReceipt: '3007' }));
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     expect(fresh.settings.nextReceipt).toBe(3007);
   });

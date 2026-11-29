@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { installMockPuter, installMockStorage } from './helpers/mock-puter.js';
+import { installRegisterFixture, installMockStorage } from './helpers/register-workspace.js';
 import { Store } from '../src/lib/store.js';
 import { Outbox, isTransportError } from '../src/lib/outbox.js';
 import { canRefund } from '../src/lib/refunds.js';
@@ -14,9 +14,9 @@ const monthFile = () => `pos-data/sales-${monthKeyOf(todayISO())}.json`;
 const onDisk = () => JSON.parse(mock.files.get(monthFile()) || '[]');
 
 beforeEach(async () => {
-  mock = installMockPuter();
+  mock = installRegisterFixture();
   storage = installMockStorage();
-  store = new Store();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 
@@ -33,11 +33,11 @@ describe('offline boot from the local snapshot', () => {
     await store.completeSale({ lines, payment: { method: 'card' } });
 
     // A fresh online init writes the snapshot this boot will lean on.
-    const warm = new Store();
+    const warm = new Store(undefined, globalThis.posFixture.adapter);
     await warm.init();
 
     mock.goOffline();
-    const cold = new Store();
+    const cold = new Store(undefined, globalThis.posFixture.adapter);
     await expect(cold.init()).rejects.toThrow();
     expect(cold.initFromBootCache()).toBe(true);
 
@@ -49,12 +49,12 @@ describe('offline boot from the local snapshot', () => {
   });
 
   it('sells into the outbox, and the next online run drains it', async () => {
-    const warm = new Store();
+    const warm = new Store(undefined, globalThis.posFixture.adapter);
     await warm.init();
 
     mock.goOffline();
     storage.setOnLine(false);
-    const cold = new Store();
+    const cold = new Store(undefined, globalThis.posFixture.adapter);
     await expect(cold.init()).rejects.toThrow();
     expect(cold.initFromBootCache()).toBe(true);
 
@@ -65,7 +65,7 @@ describe('offline boot from the local snapshot', () => {
     // Back online: a normal boot finds the same account-scoped queue.
     mock.goOnline();
     storage.setOnLine(true);
-    const next = new Store();
+    const next = new Store(undefined, globalThis.posFixture.adapter);
     await next.init();
     expect(next.pendingSync).toBe(1);
     await next.syncOutbox();
@@ -79,7 +79,7 @@ describe('offline boot from the local snapshot', () => {
      user's offline boot finds nothing rather than someone else's shop. */
   it('is cleared on sign-out so the next user can’t boot into it', async () => {
     await store.addCustomer({ name: 'Maya Lindqvist', phone: '555-0142' });
-    const warm = new Store();
+    const warm = new Store(undefined, globalThis.posFixture.adapter);
     await warm.init();
     expect(storage.data.has('pos:boot-cache:v1')).toBe(true);
 
@@ -87,7 +87,7 @@ describe('offline boot from the local snapshot', () => {
     expect(storage.data.has('pos:boot-cache:v1')).toBe(false);
 
     mock.goOffline();
-    const cold = new Store();
+    const cold = new Store(undefined, globalThis.posFixture.adapter);
     expect(cold.initFromBootCache()).toBe(false);
   });
 
@@ -97,7 +97,7 @@ describe('offline boot from the local snapshot', () => {
      offline boot read (and wrote) another account's snapshot-failure record
      and its posted-count markers. */
   it('scopes every local record to the account it booted as', async () => {
-    const warm = new Store();
+    const warm = new Store(undefined, globalThis.posFixture.adapter);
     await warm.init();
     storage.data.set('pos:snapshot-error:v1:test-user',
       JSON.stringify({ at: 1_700_000_000_000, why: 'quota exceeded' }));
@@ -107,8 +107,8 @@ describe('offline boot from the local snapshot', () => {
     mock.goOffline();
     // An unreachable cloud can't say who is signed in either, so init falls
     // back to 'anon' before it fails - the snapshot is what names the account.
-    puter.auth.getUser = async () => { throw new TypeError('Failed to fetch'); };
-    const cold = new Store();
+    posFixture.auth.getUser = async () => { throw new TypeError('Failed to fetch'); };
+    const cold = new Store(undefined, globalThis.posFixture.adapter);
     await expect(cold.init()).rejects.toThrow();
     expect(cold.initFromBootCache()).toBe(true);
     expect(cold.snapshotError()).toEqual({ at: 1_700_000_000_000, why: 'quota exceeded' });
@@ -116,7 +116,7 @@ describe('offline boot from the local snapshot', () => {
 
   it('refuses to boot with nothing cached, or from damage', () => {
     storage.data.clear();
-    const cold = new Store();
+    const cold = new Store(undefined, globalThis.posFixture.adapter);
     expect(cold.initFromBootCache()).toBe(false);
     storage.data.set('pos:boot-cache:v1', 'not json');
     expect(cold.initFromBootCache()).toBe(false);
@@ -228,7 +228,7 @@ describe('completing a sale with no network', () => {
     const past = '2026-01';
     mock.kv.set('pos:months:v1', JSON.stringify([past]));
     mock.files.set(`pos-data/sales-${past}.json`, '[]');
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     fresh.months = [...fresh.months, monthKeyOf(todayISO())];   // indexed, unwritten
 
@@ -255,7 +255,7 @@ describe('completing a sale with no network', () => {
     const receipt = await store.completeSale({ lines, payment: { method: 'cash' } });
     mock.goOnline();
 
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.pendingSync).toBe(1);
     // The settings write never landed, so the counter is rebuilt from the queue.
@@ -342,10 +342,10 @@ describe('receipt numbers under failing settings writes', () => {
      Offline is where nothing else can catch it: the month file can't be
      read to floor against, only the outbox knows what was issued. */
   it('a failed settings write can’t hand a queued sale’s number out again', async () => {
-    const realSet = puter.kv.set;
-    puter.kv.set = async (key, value) => {
+    const realSet = posFixture.kv.set;
+    posFixture.kv.set = async (key, value) => {
       if (key === 'pos:settings:v1') {
-        puter.kv.set = realSet;   // only this one write hangs, then dies
+        posFixture.kv.set = realSet;   // only this one write hangs, then dies
         await new Promise((r) => setTimeout(r, 20));
         throw new TypeError('Failed to fetch');
       }
@@ -458,7 +458,7 @@ describe('syncing the outbox', () => {
 
     // Overnight: network back, tablet rebooted, queue not yet drained.
     mock.goOnline();
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.product(p.id).stock).toBe(3);   // not the cloud's stale 5
 
@@ -467,7 +467,7 @@ describe('syncing the outbox', () => {
     expect(JSON.parse(mock.kv.get('pos:products:v1'))[0].stock).toBe(3);
 
     // Settled: another reload must not apply the moves a second time.
-    const again = new Store();
+    const again = new Store(undefined, globalThis.posFixture.adapter);
     await again.init();
     expect(again.product(p.id).stock).toBe(3);
   });
@@ -486,7 +486,7 @@ describe('syncing the outbox', () => {
     // An ordinary catalog edit while the sale is still queued: its write
     // carries stock 3 to the cloud and settles the debt.
     await store.updateProduct(p.id, { name: 'Blue mug', price: 16, slot: 1, trackStock: true, stock: 3 });
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.product(p.id).stock).toBe(3);   // not 1
   });
@@ -499,17 +499,17 @@ describe('syncing the outbox', () => {
     });
     expect(store.product(p.id).stock).toBe(3);
 
-    const realSet = puter.kv.set;
-    puter.kv.set = async (k, v) => {
+    const realSet = posFixture.kv.set;
+    posFixture.kv.set = async (k, v) => {
       if (k === 'pos:products:v1') throw new TypeError('Failed to fetch');
       return realSet(k, v);
     };
     await store.refundSale({ receiptId: sale.id, date: sale.date, picks: [{ index: 0, qty: 2 }] });
     await new Promise((r) => setTimeout(r, 0));   // let the write's rejection land
-    puter.kv.set = realSet;
+    posFixture.kv.set = realSet;
     expect(store.product(p.id).stock).toBe(5);
 
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.product(p.id).stock).toBe(5);   // not the cloud's stale 3
   });
@@ -524,7 +524,7 @@ describe('syncing the outbox', () => {
     mock.goOnline();
     await store.syncOutbox();
 
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.product(p.id).stock).toBe(2);
     expect(reloaded.settings.nextReceipt).toBe(1002);
@@ -543,8 +543,8 @@ describe('syncing the outbox', () => {
     mock.goOnline();
 
     // Slow the cloud so the merge is still writing when the sale lands.
-    const write = puter.fs.write;
-    puter.fs.write = async (...args) => {
+    const write = posFixture.fs.write;
+    posFixture.fs.write = async (...args) => {
       await new Promise((r) => setTimeout(r, 20));
       return write(...args);
     };
@@ -552,12 +552,12 @@ describe('syncing the outbox', () => {
     await new Promise((r) => setTimeout(r, 5));
     const third = await store.completeSale({ lines, payment: { method: 'card' } });
     await draining;
-    puter.fs.write = write;
+    posFixture.fs.write = write;
 
     expect(onDisk().map((s) => s.id).sort()).toEqual([first.id, queued.id, third.id].sort());
     expect(store.pendingSync).toBe(0);
     // And what a reload reads agrees.
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect((await reloaded.loadMonth(monthKeyOf(first.date))).map((s) => s.id).sort())
       .toEqual([first.id, queued.id, third.id].sort());
@@ -569,10 +569,10 @@ describe('syncing the outbox', () => {
      ever rewrite it. */
   it('re-converges stock after a failed post-sale products write', async () => {
     const p = await store.addProduct({ name: 'Mug', price: 16, slot: 1, trackStock: true, stock: 5 });
-    const realSet = puter.kv.set;
-    puter.kv.set = async (k, v) => {
+    const realSet = posFixture.kv.set;
+    posFixture.kv.set = async (k, v) => {
       if (k === 'pos:products:v1') {
-        puter.kv.set = realSet;
+        posFixture.kv.set = realSet;
         throw new Error('quota exceeded');   // a real rejection, not the network
       }
       return realSet(k, v);
@@ -586,7 +586,7 @@ describe('syncing the outbox', () => {
 
     await store.syncOutbox();                     // outbox is empty: converge-only pass
     expect(store.needsConverge).toBe(false);
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.product(p.id).stock).toBe(3);
   });
@@ -659,7 +659,7 @@ describe('the open draft once its sale completes', () => {
     // the same sale up twice.
     mock.goOnline();
     await store.syncOutbox();
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.draft).toBeNull();
     expect(reloaded.consumeRestoredDraft()).toBe(false);
@@ -671,7 +671,7 @@ describe('the open draft once its sale completes', () => {
     await store.completeSale({ lines, payment: { method: 'card' } });
     expect(store.draft).toBeNull();
 
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.draft).toBeNull();
   });
@@ -686,7 +686,7 @@ describe('the open draft once its sale completes', () => {
     store.queueDraft({ lines, orderDiscount: null });
     await store.flushDraft();
 
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.draft?.lines).toHaveLength(1);
     expect(reloaded.consumeRestoredDraft()).toBe(true);

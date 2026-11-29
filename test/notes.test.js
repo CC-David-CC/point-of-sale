@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { installMockPuter } from './helpers/mock-puter.js';
+import { installRegisterFixture } from './helpers/register-workspace.js';
 import { Store, cleanQuickNotes, MAX_NOTE } from '../src/lib/store.js';
 import { receiptDoc } from '../src/lib/receipt-doc.js';
 import { lineItemsCsv } from '../src/lib/csv.js';
@@ -10,8 +10,8 @@ let mock;
 let store;
 
 beforeEach(async () => {
-  mock = installMockPuter();
-  store = new Store();
+  mock = installRegisterFixture();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 
@@ -107,7 +107,7 @@ describe('cleanQuickNotes', () => {
     await store.updateSettings({ quickNotes: ['to go'] });
     const data = await store.exportAll();
     data.settings.quickNotes = ['  gift  ', 'GIFT', ''];
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.importAll(data);
     expect(fresh.settings.quickNotes).toEqual(['gift']);

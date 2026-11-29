@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { installMockPuter } from './helpers/mock-puter.js';
+import { installRegisterFixture } from './helpers/register-workspace.js';
 import { Store, receiptPayments } from '../src/lib/store.js';
 import {
   isRefund, refundState, canRefund, refundPlan, refundedQty, refundableQty, fullRefundPicks,
@@ -15,8 +15,8 @@ let store;
 const cents = (n) => Math.round(n * 100);
 
 beforeEach(async () => {
-  mock = installMockPuter();
-  store = new Store();
+  mock = installRegisterFixture();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 
@@ -345,7 +345,7 @@ describe('refund guards', () => {
     // lost while the month file landed, then the app reloading.
     const stored = JSON.parse(mock.kv.get('pos:settings:v1'));
     mock.kv.set('pos:settings:v1', JSON.stringify({ ...stored, nextReceipt: 1001 }));
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
 
     const refund = await fresh.refundSale({
@@ -377,7 +377,7 @@ describe('cross-month refunds', () => {
     mock.kv.set('pos:months:v1', JSON.stringify([pastKey]));
     mock.files.set(`pos-data/sales-${pastKey}.json`, JSON.stringify([old]));
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     const refund = await fresh.refundSale({
       receiptId: 'old-sale', date: past, picks: [{ index: 0, qty: 1 }], method: 'cash',
@@ -389,7 +389,7 @@ describe('cross-month refunds', () => {
     expect(fresh.months).toContain(todayMonth);
 
     // Both files survive a reload, each holding its own record.
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     const inPast = await reloaded.loadMonth(pastKey);
     const inNow = await reloaded.loadMonth(todayMonth);
@@ -428,15 +428,15 @@ describe('a cross-month refund dying between its two writes', () => {
     // A past month that is never today's.
     const past = todayISO().startsWith('2026-01') ? '2025-11-14' : '2026-01-14';
     plantOldSale(past);
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
 
     // The network dies exactly when the refund receipt's write starts and
     // stays dead - so the compensating rewrite of the original fails too.
     const todayPath = `pos-data/sales-${monthKeyOf(todayISO())}.json`;
-    const realWrite = puter.fs.write;
+    const realWrite = posFixture.fs.write;
     let died = false;
-    puter.fs.write = async (path, data) => {
+    posFixture.fs.write = async (path, data) => {
       if (path === todayPath) died = true;
       if (died) throw new TypeError('Failed to fetch');
       return realWrite(path, data);
@@ -444,11 +444,11 @@ describe('a cross-month refund dying between its two writes', () => {
     await expect(fresh.refundSale({
       receiptId: 'old-sale', date: past, picks: [{ index: 0, qty: 1 }],
     })).rejects.toThrow();
-    puter.fs.write = realWrite;
+    posFixture.fs.write = realWrite;
 
     // What the cloud holds refuses a second refund - the failure direction
     // that can't pay the same money out twice.
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     const stored = (await reloaded.loadMonth(monthKeyOf(past))).find((s) => s.id === 'old-sale');
     expect(canRefund(stored)).toBe(false);
@@ -460,7 +460,7 @@ describe('a cross-month refund dying between its two writes', () => {
       receiptId: 'old-sale', date: past, picks: [{ index: 0, qty: 1 }],
     });
     expect(refund.total).toBe(-90);
-    const healed = new Store();
+    const healed = new Store(undefined, globalThis.posFixture.adapter);
     await healed.init();
     const original = (await healed.loadMonth(monthKeyOf(past))).find((s) => s.id === 'old-sale');
     expect(refundedQty(original.lines[0])).toBe(1);   // once, not twice

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { installMockPuter } from './helpers/mock-puter.js';
+import { installRegisterFixture } from './helpers/register-workspace.js';
 import { Store } from '../src/lib/store.js';
 import {
   loyaltyScheme, loyaltyProgress, lineEarns, progressText, progressSnapshot, rewardForCart,
@@ -11,8 +11,8 @@ let mock;
 let store;
 
 beforeEach(async () => {
-  mock = installMockPuter();
-  store = new Store();
+  mock = installRegisterFixture();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 

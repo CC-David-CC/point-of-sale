@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { installMockPuter } from './helpers/mock-puter.js';
+import { installRegisterFixture } from './helpers/register-workspace.js';
 import { Store } from '../src/lib/store.js';
 import { daySummary, movementTotals, overShortLabel } from '../src/lib/drawer.js';
 import { todayISO, monthKeyOf } from '../src/lib/dates.js';
@@ -16,8 +16,8 @@ const line = (price, qty = 1) => ([
 ]);
 
 beforeEach(async () => {
-  mock = installMockPuter();
-  store = new Store();
+  mock = installRegisterFixture();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 
@@ -209,7 +209,7 @@ describe('drawer lifecycle', () => {
     expect(store.drawerMonths).toContain(key);
     expect(mock.files.has(`pos-data/drawer-${key}.json`)).toBe(true);
 
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     const day = await reloaded.drawerDay(today());
     expect(day.close.counted).toBe(26);
@@ -237,7 +237,7 @@ describe('drawer data in backups', () => {
     const backup = await store.exportAll();
     expect(Object.keys(backup.drawers)).toEqual([monthKeyOf(today())]);
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.importAll(backup);
     const day = await fresh.drawerDay(today());

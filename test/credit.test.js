@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { installMockPuter, installMockStorage } from './helpers/mock-puter.js';
+import { installRegisterFixture, installMockStorage } from './helpers/register-workspace.js';
 import { Store, paymentMethodInfo } from '../src/lib/store.js';
 import { fullRefundPicks } from '../src/lib/refunds.js';
 import { receiptDoc } from '../src/lib/receipt-doc.js';
@@ -11,9 +11,9 @@ let storage;
 let store;
 
 beforeEach(async () => {
-  mock = installMockPuter();
+  mock = installRegisterFixture();
   storage = installMockStorage();
-  store = new Store();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 
@@ -254,7 +254,7 @@ describe('credit in a backup', () => {
       amount: 99, currency: 'USD',
     });
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.importAll(data);
     expect(fresh.creditBalance(c.id)).toBe(12);

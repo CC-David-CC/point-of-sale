@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { installMockPuter } from './helpers/mock-puter.js';
+import { installRegisterFixture } from './helpers/register-workspace.js';
 import { Store } from '../src/lib/store.js';
 import { computeCart } from '../src/lib/totals.js';
 import { formatAgo } from '../src/lib/dates.js';
@@ -13,8 +13,8 @@ const lines = () => ([
 ]);
 
 beforeEach(async () => {
-  mock = installMockPuter();
-  store = new Store();
+  mock = installRegisterFixture();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 
@@ -41,7 +41,7 @@ describe('holds', () => {
     });
     const before = computeCart(held.lines, { orderDiscount: held.orderDiscount });
 
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     const same = reloaded.hold(held.id);
     expect(same).not.toBeNull();
@@ -84,7 +84,7 @@ describe('holds', () => {
     expect(store.holds).toEqual([]);
     expect(await store.removeHold(held.id)).toBeNull();
 
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.holds).toEqual([]);
   });
@@ -97,7 +97,7 @@ describe('holds', () => {
       { id: 'empty', lines: [], createdAt: 3 },
       null,
     ]));
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     expect(fresh.holds.map((h) => h.id)).toEqual(['ok']);
   });
@@ -123,7 +123,7 @@ describe('draft cart', () => {
     store.queueDraft({ lines: lines(), orderDiscount: { type: 'fixed', value: 1 } });
     await store.flushDraft();
 
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.draft.lines).toHaveLength(2);
     expect(reloaded.draft.orderDiscount).toEqual({ type: 'fixed', value: 1 });
@@ -137,7 +137,7 @@ describe('draft cart', () => {
     store.queueDraft(null);
     await store.flushDraft();
 
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.draft).toBeNull();
     expect(reloaded.consumeRestoredDraft()).toBe(false);
@@ -161,7 +161,7 @@ describe('draft cart', () => {
     expect(store.holds).toEqual([]);
     expect(store.draft).toBeNull();
 
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.holds).toEqual([]);
     expect(reloaded.draft).toBeNull();

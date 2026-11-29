@@ -1,8 +1,7 @@
 /**
- * Minimal in-memory Puter SDK for store tests. Mirrors the real surface the
- * store touches: kv get/set, fs read/write/delete, auth.getUser.
+ * In-memory storage and identity for register tests.
  */
-export function installMockPuter() {
+export function installRegisterFixture() {
   const kv = new Map();
   const files = new Map();
   let failNextFsWrite = false;
@@ -16,7 +15,7 @@ export function installMockPuter() {
     return err;
   };
 
-  globalThis.puter = {
+  globalThis.posFixture = {
     env: 'web',
     auth: {
       isSignedIn: () => true,
@@ -75,6 +74,11 @@ export function installMockPuter() {
     },
   };
 
+  globalThis.posFixture.adapter = {
+    records: globalThis.posFixture.kv,
+    files: globalThis.posFixture.fs,
+    getUser: () => globalThis.posFixture.auth.getUser(),
+  };
   return {
     kv,
     files,
@@ -83,7 +87,7 @@ export function installMockPuter() {
     /** Cut the network: every call rejects like an unreachable host. */
     goOffline: () => { offline = true; },
     goOnline: () => { offline = false; },
-    uninstall: () => { delete globalThis.puter; },
+    uninstall: () => { delete globalThis.posFixture; },
   };
 }
 

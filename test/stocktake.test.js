@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { installMockPuter, installMockStorage } from './helpers/mock-puter.js';
+import { installRegisterFixture, installMockStorage } from './helpers/register-workspace.js';
 import { Store } from '../src/lib/store.js';
 import { monthKeyOf, todayISO } from '../src/lib/dates.js';
 import { parseCount, signed } from '../src/ui/stocktake.js';
@@ -9,9 +9,9 @@ let storage;
 let store;
 
 beforeEach(async () => {
-  mock = installMockPuter();
+  mock = installRegisterFixture();
   storage = installMockStorage();
-  store = new Store();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 
@@ -50,7 +50,7 @@ describe('the count sheet', () => {
     store.queueStocktakeCount(mug.id, 10);
     await store.flushStocktake();
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     expect(fresh.stocktake.counts[mug.id]).toMatchObject({ counted: 10, expected: 12 });
   });
@@ -177,7 +177,7 @@ describe('postStocktake', () => {
     mock.kv.set('pos:stocktake:v1', JSON.stringify({
       id: record.id, startedAt: Date.now(), counts: { [mug.id]: { counted: 11, expected: 12 } },
     }));
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     expect(fresh.stocktake).toBeNull();
   });
@@ -206,7 +206,7 @@ describe('postStocktake', () => {
     const data = await store.exportAll();
     expect(Object.values(data.stocktakes).flat().map((r) => r.id)).toEqual([record.id]);
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.importAll(data);
     const filed = await fresh.loadStocktakeMonth(monthKeyOf(todayISO()));

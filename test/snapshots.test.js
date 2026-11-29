@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { installMockPuter, installMockStorage } from './helpers/mock-puter.js';
+import { installRegisterFixture, installMockStorage } from './helpers/register-workspace.js';
 import { Store } from '../src/lib/store.js';
 import {
   snapshotName, SNAPSHOT_FILE, cleanSnapshots, retentionPlan, formatBytes,
@@ -11,9 +11,9 @@ let storage;
 let store;
 
 beforeEach(async () => {
-  mock = installMockPuter();
+  mock = installRegisterFixture();
   storage = installMockStorage();
-  store = new Store();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 
@@ -138,7 +138,7 @@ describe('taking a snapshot', () => {
     expect(data.products).toHaveLength(1);
 
     // And it survives a reload, because the index does.
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     expect(fresh.snapshots.map((s) => s.file)).toEqual([entry.file]);
   });

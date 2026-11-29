@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { summarizeBackup, readBackupFile, BackupError } from '../src/lib/backup.js';
-import { installMockPuter, installMockStorage } from './helpers/mock-puter.js';
+import { installRegisterFixture, installMockStorage } from './helpers/register-workspace.js';
 import { Store } from '../src/lib/store.js';
 import { todayISO, monthKeyOf } from '../src/lib/dates.js';
 
@@ -108,8 +108,8 @@ describe('importAll hardening', () => {
   let store;
 
   beforeEach(async () => {
-    mock = installMockPuter();
-    store = new Store();
+    mock = installRegisterFixture();
+    store = new Store(undefined, globalThis.posFixture.adapter);
     await store.init();
   });
   afterEach(() => mock.uninstall());
@@ -204,7 +204,7 @@ describe('importAll hardening', () => {
     await store.importAll(good({ sales: {} }));
     mock.files.set('pos-data/sales-2026-06.json', JSON.stringify([null, { id: 'ok', at: 3 }, 'junk']));
     await store.importAll(good({ sales: { '2026-06': [{ id: 'ok', at: 3 }] } })).catch(() => {});
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     const month = await fresh.loadMonth('2026-06');
     expect(month.map((s) => s.id)).toEqual(['ok']);
@@ -216,7 +216,7 @@ describe('importAll hardening', () => {
     const backup = await store.exportAll();
     expect(summarizeBackup(backup).drawerDays).toBe(1);
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.importAll(backup);
     const day = await fresh.drawerDay(todayISO());
@@ -272,9 +272,9 @@ describe('backups and the offline outbox', () => {
   const onDisk = () => JSON.parse(mock.files.get(`pos-data/sales-${key()}.json`) || '[]');
 
   beforeEach(async () => {
-    mock = installMockPuter();
+    mock = installRegisterFixture();
     storage = installMockStorage();
-    store = new Store();
+    store = new Store(undefined, globalThis.posFixture.adapter);
     await store.init();
   });
   afterEach(() => {
@@ -304,7 +304,7 @@ describe('backups and the offline outbox', () => {
     const backup = await store.exportAll();
     backup.sales[key()][0].pendingSync = true;
 
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.importAll(backup);
 

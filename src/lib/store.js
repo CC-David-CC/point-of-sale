@@ -1,5 +1,5 @@
 /**
- * Data layer on top of Puter.
+ * Data layer for the open register.
  *
  * Storage design (mirrors the Accountant app's cost/scale reasoning):
  *
@@ -291,13 +291,14 @@ function isMissingFileError(err) {
 }
 
 class Store extends EventTarget {
-  constructor(project) {
+  constructor(project, adapter) {
     super();
     this.project=project;
+    this.adapter=adapter;
     this.outbox=new Outbox('anon',project?.cache);
   }
-  get records(){return this.project?.records ?? globalThis.puter.kv;}
-  get files(){return this.project?.files ?? globalThis.puter.fs;}
+  get records(){return this.project?.records ?? this.adapter.records;}
+  get files(){return this.project?.files ?? this.adapter.files;}
   get cache(){return this.project?.cache ?? globalThis.localStorage;}
   async settleProject(){
     await Promise.all([...this.#writeQueues.values()]);
@@ -540,7 +541,7 @@ class Store extends EventTarget {
   }
 
   async init() {
-    this.user = this.project ? this.project.user : await puter.auth.getUser().catch(() => null);
+    this.user = this.project ? this.project.user : await this.adapter.getUser().catch(() => null);
     this.#useScope(this.user?.uuid || this.user?.username || 'anon');
     this.#stockDebt = this.#readStockDebt();
     const [settings, products, categories, taxes, discounts, customers, credit, months, holds, draft, drawers, stockMonths, stocktake, stocktakeMonths, snapshots] = await Promise.all([

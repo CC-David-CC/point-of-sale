@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { installMockPuter } from './helpers/mock-puter.js';
+import { installRegisterFixture } from './helpers/register-workspace.js';
 import { Store } from '../src/lib/store.js';
 import {
   hasLineCost, lineCost, lineProfit, profitSummary, marginPercent, stockAtCost,
@@ -11,8 +11,8 @@ let mock;
 let store;
 
 beforeEach(async () => {
-  mock = installMockPuter();
-  store = new Store();
+  mock = installRegisterFixture();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 
@@ -40,7 +40,7 @@ describe('cost on a product', () => {
   it('survives a backup round trip', async () => {
     await store.addProduct({ name: 'Beans', price: 14, cost: 8.2, trackStock: true, stock: 5 });
     const data = await store.exportAll();
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.importAll(data);
     expect(fresh.products[0].cost).toBe(8.2);

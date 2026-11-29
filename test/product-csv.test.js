@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { installMockPuter } from './helpers/mock-puter.js';
+import { installRegisterFixture } from './helpers/register-workspace.js';
 import { Store } from '../src/lib/store.js';
 import {
   parseCsv, sniffDelimiter, guessMapping, looksLikeHeader, planImport, catalogCsv,
@@ -9,8 +9,8 @@ let mock;
 let store;
 
 beforeEach(async () => {
-  mock = installMockPuter();
-  store = new Store();
+  mock = installRegisterFixture();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 
@@ -175,7 +175,7 @@ describe('importProducts', () => {
 
     const again = await store.importProducts(plan);
     expect(again.created).toBe(1);
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     expect(fresh.products).toHaveLength(1);
     expect(fresh.categories).toHaveLength(1);

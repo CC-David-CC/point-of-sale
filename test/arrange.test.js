@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { installMockPuter } from './helpers/mock-puter.js';
+import { installRegisterFixture } from './helpers/register-workspace.js';
 import { Store } from '../src/lib/store.js';
 
 let mock;
 let store;
 
 beforeEach(async () => {
-  mock = installMockPuter();
-  store = new Store();
+  mock = installRegisterFixture();
+  store = new Store(undefined, globalThis.posFixture.adapter);
   await store.init();
 });
 
@@ -59,7 +59,7 @@ describe('reorderProducts', () => {
     expect(store.products.every((p) => Number.isFinite(p.sortOrder))).toBe(true);
 
     const data = await store.exportAll();
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.importAll(data);
     expect(fresh.productsInOrder().map((p) => p.name)).toEqual(names());
@@ -91,7 +91,7 @@ describe('favorites', () => {
     expect(store.products.filter((p) => p.favorite).map((p) => p.name)).toEqual(['Scone']);
 
     const data = await store.exportAll();
-    const fresh = new Store();
+    const fresh = new Store(undefined, globalThis.posFixture.adapter);
     await fresh.init();
     await fresh.importAll(data);
     expect(fresh.products.filter((p) => p.favorite).map((p) => p.name)).toEqual(['Scone']);

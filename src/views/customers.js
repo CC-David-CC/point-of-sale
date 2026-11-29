@@ -43,7 +43,7 @@ export function customersView() {
       list.append(el('div.empty', {},
         el('div.empty-icon', { html: icon('users', 28) }),
         el('h3', {}, 'No customers yet'),
-        el('p', {}, 'Attach a customer at checkout, or add your regulars here. Everything stays in your own Puter account.'),
+        el('p', {}, 'Attach a customer at checkout, or add your regulars here. Save the register in WebOS My files.'),
         el('button.btn.btn-primary', { onclick: () => openCustomerForm() }, 'Add a customer')
       ));
       return;

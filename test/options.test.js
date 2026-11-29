@@ -4,7 +4,7 @@ import {
   selectionValid, selectionOptions, optionsToSelection, formatDelta, groupSummary,
 } from '../src/lib/options.js';
 import { computeCart } from '../src/lib/totals.js';
-import { installMockPuter } from './helpers/mock-puter.js';
+import { installRegisterFixture } from './helpers/register-workspace.js';
 import { Store } from '../src/lib/store.js';
 
 const latte = {
@@ -159,8 +159,8 @@ describe('store persistence of options', () => {
   let store;
 
   beforeEach(async () => {
-    mock = installMockPuter();
-    store = new Store();
+    mock = installRegisterFixture();
+    store = new Store(undefined, globalThis.posFixture.adapter);
     await store.init();
   });
   afterEach(() => mock.uninstall());
@@ -170,7 +170,7 @@ describe('store persistence of options', () => {
     expect(p.options).toHaveLength(2);
     expect(p.options[0].choices[0].delta).toBe(-0.4);
 
-    const reloaded = new Store();
+    const reloaded = new Store(undefined, globalThis.posFixture.adapter);
     await reloaded.init();
     expect(reloaded.product(p.id).options[1].multi).toBe(true);
   });
