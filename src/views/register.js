@@ -1695,7 +1695,12 @@ export function registerView() {
    * the in-progress sale needs saving from - no mutation path can forget.
    * Unchanged carts (a store event, a re-render) write nothing.
    */
-  let lastDraft = null;
+  let lastDraft = JSON.stringify(store.draft ? {
+    lines: store.draft.lines,
+    orderDiscount: store.draft.orderDiscount,
+    redeeming: store.draft.redeeming ?? null,
+    customerId: store.draft.customerId ?? null,
+  } : null);
   function persistDraft() {
     const draft = cart.length
       // The customer rides along by id: a restored reward has to come back
