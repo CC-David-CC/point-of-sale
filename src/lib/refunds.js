@@ -105,10 +105,13 @@ export function refundPlan(receipt, picks) {
     const already = refundedQty(src);
     // Cumulative share: what n units are owed, less what was already given.
     // Works the same for measured lines - n is then kilos, not units.
+    const soldUnits = BigInt(Math.round(sold * 1000));
+    const prior = BigInt(Math.round(already * 1000));
+    const picked = BigInt(Math.round(qty * 1000));
     const share = (amount) => {
-      const cents = toCents(amount);
-      const upto = (n) => Math.round((cents * n) / sold);
-      return upto(already + qty) - upto(already);
+      const cents = BigInt(toCents(amount));
+      const upto = (units) => (2n * cents * units + soldUnits) / (2n * soldUnits);
+      return Number(upto(prior + picked) - upto(prior));
     };
 
     // The subtotal allocates cumulatively too: for whole units this is

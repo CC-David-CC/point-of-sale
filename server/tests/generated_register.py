@@ -83,6 +83,19 @@ def verify(database, fixtures):
             broken = deepcopy(candidate)
             broken['backup']['products'][0]['price'] = 12.511
             refused('22023',lambda:save(json.dumps(broken).encode(),later))
+            for field, value in [('number',1001),('date','2026-11-29'),('refundOf','unrelated')]:
+                broken = deepcopy(candidate)
+                earliest_refund = next(r for month in broken['backup']['sales'].values() for r in month if r['number']==1002)
+                earliest_refund[field] = value
+                refused('22023',lambda:save(json.dumps(broken).encode(),later))
+            broken = deepcopy(candidate)
+            posted = next(r for month in broken['backup']['sales'].values() for r in month if r['number']==1001)
+            posted['payments'][0]['amount'] -= 0.01
+            refused('22023',lambda:save(json.dumps(broken).encode(),later))
+            broken = deepcopy(candidate)
+            posted = next(r for month in broken['backup']['sales'].values() for r in month if r['number']==1001)
+            posted['lines'][0]['refundedQty'] = 1
+            refused('22023',lambda:save(json.dumps(broken).encode(),later))
             assert read(later)==later_bytes
             refused('42501',lambda:sql('SELECT 1 FROM webos_pos.field_fact LIMIT 1'))
             refused('42501',lambda:sql('SELECT 1 FROM webos_pos.asset_fact LIMIT 1'))
@@ -104,6 +117,9 @@ def verify(database, fixtures):
                         AND path[1:2]=ARRAY['k:backup','k:drawers'] AND path[cardinality(path)]='k:expected'""",
                     (owner[0],first[0])).fetchall()
         assert close==[(3250,)], close
+        assert sql("""SELECT count(*) FROM webos_pos.field_fact WHERE (subject,item)=(%s,%s) AND path &&
+                    ARRAY['k:refunds','k:refundedQty','k:refundOfDate','k:refundOfNumber']""",
+                   (owner[0],first[0])).fetchone()==(0,)
         assert sql('SELECT count(*) FROM webos_files.content WHERE digest=ANY(%s)',
                    ([sha256(b).hexdigest() for b in (original,first_bytes,second_body,later_bytes)],)).fetchone()==(0,)
         originals = sql('SELECT count(*),count(*) FILTER(WHERE digest=encode(sha256(bytes),\'hex\')) '
@@ -114,7 +130,8 @@ def verify(database, fixtures):
         db.rollback()
         return {'acceptedEditions':len(history),'normalizedProductPrices':received,'drawerHundredths':close[0][0],
                 'serializedRegisterBlobs':0,'originalAssets':originals[0],'staleAndMalformedSaveRejected':True,
-                'crossAccountReadDenied':True,'unenrolledWriteDenied':True,'testDataRolledBack':True}
+                'invalidReceiptRejected':['duplicate number','wrong local date','unrelated original','wrong tender','stale returned quantity'],
+                'returnProjectionStoredOnce':True,'crossAccountReadDenied':True,'unenrolledWriteDenied':True,'testDataRolledBack':True}
 
 
 if __name__ == '__main__':

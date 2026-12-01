@@ -2385,6 +2385,7 @@ class Store extends EventTarget {
       currency: original.currency || this.settings.currency,
       pricesIncludeTax: !!original.pricesIncludeTax,
       type: 'refund',
+      ...(this.project ? {restock: !!restock} : {}),
       refundOf: original.id,
       refundOfNumber: original.number,
       refundOfDate: original.date,
