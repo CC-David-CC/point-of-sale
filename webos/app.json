@@ -4,5 +4,6 @@
   "entry": "index.mjs",
   "extension": ".posregister",
   "schema": "point-of-sale/1",
-  "scopedStorage": true
+  "scopedStorage": true,
+  "teamProjects": true
 }
