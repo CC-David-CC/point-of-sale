@@ -2,7 +2,9 @@
 
 The source is src/pos in HeyPuter/everything at 4942b165249ac1bec4109063cee242824877309e. The root MIT license, original package lock and third-party notices accompany the checkout. Run npm ci, npm test -- --maxWorkers=2 --testTimeout=30000 and npm run build.
 
-The .posregister file contains the versioned Point of Sale backup, its catalog and tender records, monthly receipt files, open carts and local product photos. The hosted store has a fresh in-memory catalog and file store for each open document. It checks the upstream backup against the receipt ledger before replacing an open register. webos/index.mjs uses the Desktop mount contract, and webos/editor.js uses the existing viewer's mountJsonProject and projectAttachments helpers for accepted revisions and binary file handling. The cashier can record manual cash or other offline tenders, inspect the receipt and download a receipt image. Payment processors, external delivery, shared tills and peripheral integration are separate candidates. Stock, expenses, cash and sales reporting overlap Inventory and Accounting.
+The `.posregister` format carries a versioned catalog, numbered receipts and tenders, drawer and stock records, open carts and original product photos. The hosted editor has a fresh in-memory workspace for each open project. The Files import adapter validates the legacy backup against its embedded monthly files and catalog entries. The generated layout carries one copy of each archived collection. On open the editor rebuilds its transient month indexes and files. Manual restore points remain exportable. WebOS projects use the existing accepted revisions and do not generate automatic restore-point files.
+
+`webos/index.mjs` uses the Desktop mount contract. `webos/editor.js` uses the viewer's `mountJsonProject` and `projectAttachments` helpers. The cashier can record manual cash or other offline tenders, inspect the receipt and download a receipt image. Payment processors, external delivery and peripherals remain separate service candidates. Stock, expenses, cash and sales reporting overlap Inventory and Accounting.
 
 ## Physical phone replay
 

@@ -2,6 +2,7 @@ import '../src/styles/index.css';
 import {Store,useStore} from '../src/lib/store.js';
 import {summarizeBackup} from '../src/lib/backup.js';
 import {validateProjectLedger} from '../src/lib/project-ledger.js';
+import {restoreGeneratedRegister,sameRegisterBackup} from '../src/lib/project-storage.js';
 import {projectShops,shopProfile,summarizeShop} from '../src/lib/shops.js';
 import {clearProjectPhotos} from '../src/ui/product-photos.js';
 import {closeAllModals} from '../src/ui/modal.js';
@@ -10,21 +11,29 @@ import {shopTools} from '../src/ui/shops.js';
 import {applyTheme} from '../src/ui/theme.js';
 
 function projectStorage(identity,doc,shop){
-  const records=new Map(),cache=new Map();
+  let records=new Map();
+  const cache=new Map();
   let files=new Map();
   if(doc){
     summarizeBackup(doc.backup);
     validateProjectLedger(doc.backup,shop?.currency);
     if(doc.backup.version!==1 || !Array.isArray(doc.entries) || !Array.isArray(doc.assets))
       throw Error('Invalid register project.');
+    const generated=doc.layout==='generated';
+    if(doc.layout!==undefined && !generated)throw Error('Invalid register layout.');
     for(const [key,value] of doc.entries){
-      if(typeof key!=='string' || !/^pos:[a-z-]+:v1$/.test(key) || records.has(key) || typeof value!=='string')
+      if(typeof key!=='string' || !/^pos:[a-z-]+:v1$/.test(key) || records.has(key))
         throw Error('Invalid register settings or catalog.');
-      JSON.parse(value);records.set(key,value);
+      if(!generated){
+        if(typeof value!=='string')throw Error('Invalid register settings or catalog.');
+        JSON.parse(value);
+      }
+      records.set(key,value);
     }
     if(doc.assets.some(ref=>typeof ref?.path!=='string' || !ref.path.startsWith('pos-data/') || ref.path.split('/').includes('..')))
       throw Error('Invalid register file reference.');
     files=window.projectAttachments.unpack(doc.assets,doc.files);
+    if(generated)records=restoreGeneratedRegister(doc.backup,doc.entries,files);
     for(const product of doc.backup.products)if(product.photo && !files.has('pos-data/product-images/'+product.id+'.jpg'))
       throw Error('Missing product photo.');
   }
@@ -45,11 +54,10 @@ function projectStorage(identity,doc,shop){
     }
   };
 }
-function dataset(backup){const {exportedAt,...rest}=backup;return JSON.stringify(rest);}
 async function prepareShop(identity,doc,profile){
   const storage=projectStorage(identity,doc,profile),store=new Store(storage);
   await store.init();
-  if(doc && dataset(await store.exportAll())!==dataset(doc.backup))throw Error('Invalid register backup or receipt ledger.');
+  if(doc && !sameRegisterBackup(await store.exportAll(),doc.backup))throw Error('Invalid register backup or receipt ledger.');
   return store;
 }
 

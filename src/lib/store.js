@@ -3328,7 +3328,7 @@ class Store extends EventTarget {
 
   /** True when the shop has asked for automatic restore points (the default). */
   get snapshotsOn() {
-    return this.settings?.autoSnapshot !== false;
+    return !this.project && this.settings?.autoSnapshot !== false;
   }
 
   /** What every snapshot on file costs in storage, together. */

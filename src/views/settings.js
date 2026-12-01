@@ -1218,10 +1218,10 @@ function buildSettings() {
     }
 
     append(snapshotBody, [
-      el('div.field.check-field', {},
+      !store.project && el('div.field.check-field', {},
         toggle,
         el('label', { htmlFor: 'auto-snapshot' }, 'Keep automatic restore points')),
-      el('p.small.muted', { style: { margin: '-6px 0 0' } },
+      !store.project && el('p.small.muted', { style: { margin: '-6px 0 0' } },
         `Once a day, at every day close, and before anything destructive — a restore, `
         + `a catalog import, a posted stocktake. The newest ${KEEP_RECENT} are kept, then one `
         + `a week for ${KEEP_WEEKS} weeks; the rest are pruned. They live in the open register `
@@ -1237,7 +1237,7 @@ function buildSettings() {
           `${plural(store.snapshots.length, 'restore point')} · ${formatBytes(store.snapshotBytes())} of storage`)
         : el('p.small.muted', { style: { marginTop: '14px' } }, on
           ? 'None yet. The first one is taken shortly after you open the app.'
-          : 'None. Turn restore points on and one is taken shortly after each start.'),
+          : store.project ? 'No manual restore points yet.' : 'None. Turn restore points on and one is taken shortly after each start.'),
       store.snapshots.length ? rows : null,
       el('div.row.wrap', { style: { marginTop: '14px' } },
         el('button.btn.btn-ghost', {
