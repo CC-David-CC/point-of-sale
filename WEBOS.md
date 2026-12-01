@@ -6,6 +6,8 @@ The `.posregister` format carries a versioned catalog, numbered receipts and ten
 
 `webos/index.mjs` uses the Desktop mount contract. `webos/editor.js` uses the viewer's `mountJsonProject` and `projectAttachments` helpers. The cashier can record manual cash or other offline tenders, inspect the receipt and download a receipt image. Payment processors, external delivery and peripherals remain separate service candidates. Stock, expenses, cash and sales reporting overlap Inventory and Accounting.
 
+The PostgreSQL migrations register `.posregister` with WebOS Storage's generated project codec. One scoped field and array position determine a value in an accepted edition. An unchanged value remains effective into later editions. Price, tender and drawer amounts use exact integer hundredths. Attachments point to the existing content store and keep their earlier digest when a later edition replaces them. The Files runtime can use normal signed read and write commands. Direct access to the POS relations is restricted to the database owner.
+
 ## Physical phone replay
 
 1. Open Office → Point of Sale and add a custom item to the register. Open the cart, charge the shown total, select Cash and complete the sale. Choose View to inspect the receipt. Use the receipt image download to obtain a local copy.
