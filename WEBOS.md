@@ -8,6 +8,12 @@ The `.posregister` format carries a versioned catalog, numbered receipts and ten
 
 The PostgreSQL migrations register `.posregister` with WebOS Storage's generated project codec. One scoped field and array position determine a value in an accepted edition. An unchanged value remains effective into later editions. Price, tender and drawer amounts use exact integer hundredths. Attachments point to the existing content store and keep their earlier digest when a later edition replaces them. The Files runtime can use normal signed read and write commands. Direct access to the POS relations is restricted to the database owner.
 
+## Managed tills and posting receipts
+
+Save one named till per managed project. In **Till posting**, a business manager connects the saved register to an accepted Accounting book in the same currency. Choose the cash and sales accounts, add any other tender, tax or tips accounts used by that till, and map stock products by SKU. Review the opening history choice before connecting. In **Team projects**, grant the operator edit access to that one project. The cashier takes a working copy, records the sale offline if needed, saves it and submits the accepted change. Returns retain the original receipt number and the operator's restock decision. A signed full void requires the manager.
+
+The business and portable or shop identity identify one origin. A route and receipt decision key identify one accepted decision. Its actor and source revision stand separately from its Accounting delivery receipt. A stock event has independent SKU quantities by event and a reference to the original movement when restocked or voided. Returned counts and links on the sale are regenerated from the return lines. The journal outbox and stock outbox commit with the accepted decision. The existing Accounting worker retries eligible journals during signed activity of the destination owner. Inventory consumes the separate stock outbox in its own integration. The posting dialog distinguishes queued stock from delivered journals.
+
 ## Physical phone replay
 
 1. Open Office → Point of Sale and add a custom item to the register. Open the cart, charge the shown total, select Cash and complete the sale. Choose View to inspect the receipt. Use the receipt image download to obtain a local copy.
