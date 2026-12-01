@@ -1,0 +1,310 @@
+BEGIN;
+
+-- Catalog registers use the same native editions and team permissions as
+-- named register files. No separate application documents are persisted.
+CREATE FUNCTION webos_pos.list_projects(after_id uuid)
+RETURNS TABLE(id uuid,title text,revision text,digest text,size bigint)
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT * FROM webos_files.list_app_projects('point-of-sale/1-json-1',after_id);
+$$;
+
+CREATE FUNCTION webos_pos.open_project(project_id uuid,expected text)
+RETURNS TABLE(id uuid,title text,revision text,digest text,size bigint,body bytea)
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT * FROM webos_files.open_app_project('point-of-sale/1-json-1',project_id,expected);
+$$;
+
+CREATE FUNCTION webos_pos.save_project(project_id uuid,project_title text,expected text,body bytea)
+RETURNS TABLE(id uuid,title text,revision text,digest text,size bigint)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE saved record;
+BEGIN
+    IF body IS NULL OR octet_length(body) NOT BETWEEN 1 AND 33554432 THEN
+        RAISE EXCEPTION 'Expected a register of at most 32 MiB' USING ERRCODE='22023';
+    END IF;
+    SELECT * INTO STRICT saved FROM webos_files.save_app_project('point-of-sale/1-json-1',project_id,project_title,expected,body);
+    IF saved.size>33554432 THEN
+        RAISE EXCEPTION 'Generated register exceeds 32 MiB' USING ERRCODE='22023';
+    END IF;
+    RETURN QUERY SELECT saved.id,saved.title,saved.revision,saved.digest,saved.size;
+END;
+$$;
+
+-- A posting route binds immutable items. Moving a file or renaming a catalog
+-- title does not change the origin of a sale.
+CREATE FUNCTION webos_pos.connect_project_till(team uuid,src text[],src_item uuid,source_revision text,
+    dst text[],dst_item uuid,destination_revision text,
+    book_id text,accounts jsonb,products jsonb) RETURNS uuid
+LANGUAGE plpgsql SET search_path=pg_catalog SET jit=off AS $$
+DECLARE who text:=webos_teams.document_actor('point-of-sale','replace'); source_file record; dest_file record;
+    source_project uuid; dest_project uuid; document jsonb; native_id text; shop_id text; zone_name text; code text;
+    destination_book_id bigint; link webos_accounting.route; configured webos_pos.till;
+BEGIN
+    IF who<>webos_teams.manager(team) THEN RAISE EXCEPTION 'Till manager required' USING ERRCODE='42501'; END IF;
+    IF num_nonnulls(src,src_item)<>1 OR num_nonnulls(dst,dst_item)<>1 THEN
+        RAISE EXCEPTION 'Choose one source register and one Accounting project' USING ERRCODE='22023';
+    END IF;
+    IF jsonb_typeof(accounts) IS DISTINCT FROM 'object' OR NOT accounts?&ARRAY['cash','sales']
+       OR EXISTS(SELECT FROM jsonb_each(accounts) m WHERE m.key NOT IN ('cash','card','other','credit','sales','tax','tips')
+                 OR jsonb_typeof(m.value) IS DISTINCT FROM 'string' OR length(m.value#>>'{}') NOT BETWEEN 1 AND 128)
+       OR (SELECT count(DISTINCT value) FROM jsonb_each_text(accounts))<>(SELECT count(*) FROM jsonb_object_keys(accounts))
+       OR jsonb_typeof(products) IS DISTINCT FROM 'object' OR (SELECT count(*) FROM jsonb_object_keys(products))>4000
+       OR EXISTS(SELECT FROM jsonb_each(products) m WHERE m.key !~ '^[A-Za-z0-9_-]{1,128}$'
+                 OR jsonb_typeof(m.value) IS DISTINCT FROM 'string' OR m.value#>>'{}' !~ '^[A-Za-z0-9_.-]{1,128}$')
+       OR (SELECT count(DISTINCT value) FROM jsonb_each_text(products))<>(SELECT count(*) FROM jsonb_object_keys(products)) THEN
+        RAISE EXCEPTION 'Choose distinct destination accounts and valid inventory SKUs' USING ERRCODE='22023';
+    END IF;
+    PERFORM pg_advisory_xact_lock(4831,0);
+    IF src_item IS NULL THEN
+        SELECT * INTO source_file FROM webos_files.file_info(src);
+    ELSE
+        PERFORM webos_files.require_app_project('point-of-sale/1-json-1','read');
+        SELECT * INTO source_file FROM webos_files.current_app_project p
+        WHERE (p.subject,p.id,p.codec)=(who,src_item,'point-of-sale/1-json-1');
+        IF NOT FOUND THEN RAISE EXCEPTION 'Register unavailable' USING ERRCODE='WF404'; END IF;
+    END IF;
+    IF dst_item IS NULL THEN
+        SELECT * INTO dest_file FROM webos_files.file_info(dst);
+    ELSE
+        PERFORM webos_files.require_app_project('accounting/1-json-1','read');
+        SELECT * INTO dest_file FROM webos_files.current_app_project p
+        WHERE (p.subject,p.id,p.codec)=(who,dst_item,'accounting/1-json-1');
+        IF NOT FOUND THEN RAISE EXCEPTION 'Accounting project unavailable' USING ERRCODE='WF404'; END IF;
+    END IF;
+    IF source_file.id IS NULL OR dest_file.id IS NULL
+       OR source_revision IS DISTINCT FROM source_file.id::text||'.'||source_file.ordinal
+       OR destination_revision IS DISTINCT FROM dest_file.id::text||'.'||dest_file.ordinal THEN
+        RAISE EXCEPTION 'Reopen both accepted projects before connecting a till' USING ERRCODE='WF409';
+    END IF;
+    native_id:=webos_teams.native_key('point-of-sale',who,source_file.id,source_file.ordinal);
+    IF native_id IS NULL OR EXISTS(SELECT FROM webos_teams.working_copy WHERE (worker,item)=(who,source_file.id)) THEN
+        RAISE EXCEPTION 'Choose the manager-owned original register' USING ERRCODE='22023';
+    END IF;
+    document:=webos_pos.read_native(who,source_file.id,source_file.ordinal);
+    shop_id:=document#>>'{shop,id}';
+    zone_name:=document#>>'{shop,zone}';
+    code:=document#>>'{shop,currency}';
+    IF shop_id IS NULL OR coalesce(document->'shops','[]')<>'[]' THEN
+        RAISE EXCEPTION 'Use a named single-till project for the operator grant' USING ERRCODE='22023';
+    END IF;
+    source_project:=CASE WHEN src_item IS NULL THEN
+        webos_teams.bind_project(team,src,source_revision,'point-of-sale') ELSE
+        webos_teams.bind_app_project(team,src_item,source_revision,'point-of-sale/1-json-1') END;
+    dest_project:=CASE WHEN dst_item IS NULL THEN webos_accounting.bind_book(team,dst,destination_revision)
+        ELSE webos_accounting.bind_app_book(team,dst_item,destination_revision) END;
+    SELECT b.book INTO destination_book_id FROM webos_accounting.snapshot s JOIN webos_accounting.book b USING(snapshot)
+    WHERE (s.owner_subject,s.item,s.ordinal,b.local_id)=(who,dest_file.id,dest_file.ordinal,book_id)
+       AND coalesce(b.backup_header#>>'{settings,currency}','USD')=code;
+    IF destination_book_id IS NULL OR EXISTS(SELECT FROM jsonb_each_text(accounts) m WHERE NOT EXISTS(
+        SELECT FROM webos_accounting.record a WHERE (a.book,a.collection,a.id)=(destination_book_id,'accounts',m.value)
+           AND coalesce((a.fields->>'active')::boolean,true) AND a.fields->>'type'=ANY(CASE m.key
+             WHEN 'sales' THEN ARRAY['income','otherIncome'] WHEN 'tax' THEN ARRAY['otherCurrentLiability']
+             WHEN 'tips' THEN ARRAY['otherCurrentLiability'] WHEN 'credit' THEN ARRAY['otherCurrentLiability']
+             ELSE ARRAY['bank','otherCurrentAsset'] END))) THEN
+        RAISE EXCEPTION 'Accounting currency or account types do not match the till' USING ERRCODE='22023';
+    END IF;
+    IF EXISTS(SELECT FROM jsonb_each_text(products) m WHERE (SELECT count(*)
+          FROM jsonb_array_elements(document#>'{backup,products}') p WHERE p->>'id'=m.key)<>1) THEN
+        RAISE EXCEPTION 'Inventory mapping must name an existing register product once' USING ERRCODE='22023';
+    END IF;
+    SELECT * INTO configured FROM webos_pos.till t WHERE (t.business,t.project)=(team,source_project);
+    IF FOUND THEN
+        SELECT * INTO STRICT link FROM webos_accounting.route WHERE route=configured.route;
+        IF (link.destination,link.destination_book) IS DISTINCT FROM (dest_project,book_id)
+           OR accounts IS DISTINCT FROM (SELECT jsonb_object_agg(source_account,target_account)
+                FROM webos_accounting.account_mapping WHERE route=link.route)
+           OR products IS DISTINCT FROM (SELECT coalesce(jsonb_object_agg(product,sku),'{}')
+                FROM webos_pos.stock_mapping WHERE route=link.route) THEN
+            RAISE EXCEPTION 'Use the existing till routing configuration' USING ERRCODE='WF409';
+        END IF;
+        RETURN configured.route;
+    END IF;
+    IF EXISTS(SELECT FROM webos_pos.till t WHERE t.business=team AND (t.portable_id=native_id OR t.shop=shop_id)) THEN
+        RAISE EXCEPTION 'This register already has an origin in the business' USING ERRCODE='WF409';
+    END IF;
+    INSERT INTO webos_accounting.route(business,source_project,source_book,destination,destination_book,starting_ordinal,purpose)
+        VALUES(team,source_project,shop_id,dest_project,book_id,source_file.ordinal,'point-of-sale') RETURNING * INTO link;
+    INSERT INTO webos_pos.till VALUES(team,source_project,native_id,shop_id,zone_name,code,link.route);
+    INSERT INTO webos_accounting.account_mapping SELECT link.route,m.key,m.value FROM jsonb_each_text(accounts) m;
+    INSERT INTO webos_pos.stock_mapping
+    SELECT link.route,m.key,m.value,coalesce(p->>'unit','') FROM jsonb_each_text(products) m
+    JOIN LATERAL jsonb_array_elements(document#>'{backup,products}') p ON p->>'id'=m.key;
+    -- Mark existing and formerly accepted receipt identities as imported history.
+    INSERT INTO webos_accounting.source_decision
+    SELECT DISTINCT ON(e.source_key) link.route,e.source_key,'opening:'||e.signature,NULL::uuid
+    FROM webos_files.revision r CROSS JOIN LATERAL
+        webos_pos.posting_facts(webos_pos.read_native(r.subject,r.id,r.ordinal),zone_name) e
+    WHERE (r.subject,r.id)=(who,source_file.id) AND r.codec='point-of-sale/1-json-1' AND r.ordinal<=source_file.ordinal
+    ORDER BY e.source_key,r.ordinal DESC;
+    RETURN link.route;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION webos_pos.connect_till(team uuid,src text[],source_revision text,dst text[],destination_revision text,
+    book_id text,accounts jsonb,products jsonb) RETURNS uuid
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT webos_pos.connect_project_till(team,src,NULL,source_revision,dst,NULL,destination_revision,book_id,accounts,products);
+$$;
+
+CREATE FUNCTION webos_pos.connect_catalog_till(team uuid,src text[],src_item uuid,source_revision text,
+    dst text[],dst_item uuid,destination_revision text,book_id text,accounts jsonb,products jsonb) RETURNS uuid
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT webos_pos.connect_project_till(team,src,src_item,source_revision,dst,dst_item,destination_revision,book_id,accounts,products);
+$$;
+
+CREATE OR REPLACE FUNCTION webos_pos.capture_till() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET jit=off AS $$
+DECLARE configured webos_pos.till; link webos_accounting.route; doc jsonb; current_facts jsonb;
+    fact record; decision webos_accounting.source_decision; original webos_accounting.source_decision;
+    prior_key text; prior_stock uuid; emitted uuid; money_lines jsonb; mapping jsonb; revision_id bigint;
+    checked_actor boolean:=false; label text;
+BEGIN
+    IF NEW.codec IS DISTINCT FROM 'point-of-sale/1-json-1' THEN RETURN NEW; END IF;
+    SELECT t.* INTO configured FROM webos_teams.project p JOIN webos_pos.till t USING(business,project)
+    WHERE (p.owner_subject,p.item)=(NEW.subject,NEW.id);
+    IF NOT FOUND THEN RETURN NEW; END IF;
+    doc:=webos_pos.read_native(NEW.subject,NEW.id,NEW.ordinal);
+    IF (doc#>>'{shop,id}',doc#>>'{shop,zone}',doc#>>'{shop,currency}') IS DISTINCT FROM
+       (configured.shop,configured.zone,configured.currency) OR coalesce(doc->'shops','[]')<>'[]' THEN
+        RAISE EXCEPTION 'A connected till keeps its identity, time zone and currency' USING ERRCODE='WF409';
+    END IF;
+    SELECT coalesce(jsonb_agg(to_jsonb(e) ORDER BY e.number,(e.phase='void')),'[]') INTO current_facts
+        FROM webos_pos.posting_facts(doc,configured.zone) e;
+    IF EXISTS(SELECT FROM webos_pos.acceptance a WHERE a.route=configured.route AND NOT EXISTS(
+        SELECT FROM jsonb_array_elements(current_facts) c WHERE c->>'source_key'=a.source_key)) THEN
+        RAISE EXCEPTION 'A signed receipt requires a linked return or void' USING ERRCODE='WF409';
+    END IF;
+    SELECT * INTO STRICT link FROM webos_accounting.route WHERE route=configured.route;
+    SELECT jsonb_object_agg(source_account,target_account) INTO mapping FROM webos_accounting.account_mapping WHERE route=link.route;
+    FOR fact IN SELECT * FROM jsonb_to_recordset(current_facts)
+         AS e(source_key text,number bigint,phase text,event_day date,signature text,receipt jsonb) LOOP
+        SELECT * INTO decision FROM webos_accounting.source_decision s WHERE (s.route,s.source_key)=(link.route,fact.source_key);
+        IF FOUND THEN
+            IF decision.signature NOT IN (fact.signature,'opening:'||fact.signature) THEN
+                RAISE EXCEPTION 'A signed or imported receipt cannot be replaced by editing its details' USING ERRCODE='WF409';
+            END IF;
+            CONTINUE;
+        END IF;
+        IF NOT checked_actor THEN
+            IF NEW.actor=NEW.subject THEN
+                IF webos_teams.manager(configured.business)<>NEW.actor THEN RAISE EXCEPTION 'Till manager required' USING ERRCODE='42501'; END IF;
+            ELSE
+                PERFORM webos_teams.assigned_project(configured.business,configured.project,'point-of-sale',
+                    'point-of-sale.edit-project','replace');
+                IF webos_teams.document_actor('point-of-sale','replace')<>NEW.actor THEN
+                    RAISE EXCEPTION 'Signed till operator required' USING ERRCODE='42501';
+                END IF;
+            END IF;
+            revision_id:=webos_exchange.reference(NEW.subject,NEW.id,NEW.ordinal);
+            checked_actor:=true;
+        END IF;
+        IF fact.phase='void' AND NEW.actor<>NEW.subject THEN
+            RAISE EXCEPTION 'Only the till manager can void a signed receipt' USING ERRCODE='42501';
+        END IF;
+        IF coalesce(fact.receipt->>'currency',configured.currency)<>configured.currency THEN
+            RAISE EXCEPTION 'Receipt currency differs from the connected till' USING ERRCODE='22023';
+        END IF;
+        prior_stock:=NULL;
+        original:=NULL;
+        IF fact.phase IN ('refund','void') THEN
+            prior_key:='sale:'||CASE WHEN fact.phase='refund' THEN fact.receipt->>'refundOf' ELSE fact.receipt->>'id' END;
+            SELECT * INTO original FROM webos_accounting.source_decision s WHERE (s.route,s.source_key)=(link.route,prior_key);
+            IF NOT FOUND OR starts_with(original.signature,'opening:') THEN
+                RAISE EXCEPTION 'Original receipt must be a signed decision of this till' USING ERRCODE='WF409';
+            END IF;
+            IF original.canonical IS NOT NULL AND EXISTS(
+                SELECT FROM webos_teams.project p
+                JOIN LATERAL (
+                    SELECT r.ordinal FROM webos_files.revision r
+                    WHERE (r.subject,r.id)=(p.owner_subject,p.item)
+                    ORDER BY r.ordinal DESC LIMIT 1
+                ) current ON true
+                JOIN webos_accounting.snapshot s ON (s.owner_subject,s.item,s.ordinal)=(p.owner_subject,p.item,current.ordinal)
+                JOIN webos_accounting.book b ON (b.snapshot,b.local_id)=(s.snapshot,link.destination_book)
+                WHERE (p.business,p.project)=(configured.business,link.destination)
+                  AND NOT webos_accounting.correction_window_open(b.book,fact.event_day,original.canonical)) THEN
+                RAISE EXCEPTION 'Return or void requires an open reconciliation date' USING ERRCODE='WF409';
+            END IF;
+            IF fact.phase='refund' AND jsonb_typeof(fact.receipt->'restock') IS DISTINCT FROM 'boolean' THEN
+                RAISE EXCEPTION 'Record whether the returned stock goes back on the shelf' USING ERRCODE='22023';
+            END IF;
+            SELECT id INTO prior_stock FROM webos_pos.stock_event WHERE (route,source_key)=(link.route,prior_key);
+        END IF;
+        emitted:=NULL;
+        label:=concat('Till ',doc#>>'{shop,name}',' · ',fact.phase,' #',fact.number);
+        IF fact.phase='void' AND original.canonical IS NOT NULL THEN
+            SELECT jsonb_agg(jsonb_build_array(l.account,-l.amount,l.memo) ORDER BY l.position) INTO money_lines
+            FROM webos_accounting.event_line l WHERE l.event=original.canonical;
+        ELSIF fact.phase='void' THEN money_lines:='[]';
+        ELSE money_lines:=webos_pos.journal_lines(fact.receipt,mapping,configured.currency);
+        END IF;
+        IF money_lines<>'[]' THEN
+            emitted:=webos_accounting.emit(link,fact.source_key,NEW.ordinal,'pos-'||fact.phase,fact.event_day,
+                configured.currency,label,money_lines,NULL,NULL,CASE WHEN fact.phase='void' THEN original.canonical END);
+            IF fact.phase='refund' AND original.canonical IS NOT NULL THEN
+                INSERT INTO webos_accounting.prerequisite(event,required,guard_reconciliation)
+                    VALUES(emitted,original.canonical,true);
+            END IF;
+        END IF;
+        INSERT INTO webos_accounting.source_decision VALUES(link.route,fact.source_key,fact.signature,emitted);
+        INSERT INTO webos_pos.acceptance VALUES(link.route,fact.source_key,revision_id,NEW.actor);
+        PERFORM webos_pos.emit_stock(link.route,fact.source_key,fact.receipt,fact.phase,fact.event_day,prior_stock);
+    END LOOP;
+    RETURN NEW;
+END
+$$;
+CREATE FUNCTION webos_pos.project_till_status(team uuid,names text[],item_id uuid) RETURNS jsonb
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_teams.document_actor('point-of-sale','read'); f record; configured webos_pos.till; result jsonb;
+BEGIN
+    IF who<>webos_teams.manager(team) THEN RAISE EXCEPTION 'Till manager required' USING ERRCODE='42501'; END IF;
+    IF num_nonnulls(names,item_id)<>1 THEN
+        RAISE EXCEPTION 'Choose one register' USING ERRCODE='22023';
+    END IF;
+    IF item_id IS NULL THEN
+        SELECT * INTO STRICT f FROM webos_files.file_info(names);
+    ELSE
+        PERFORM webos_files.require_app_project('point-of-sale/1-json-1','read');
+        SELECT * INTO f FROM webos_files.current_app_project p
+        WHERE (p.subject,p.id,p.codec)=(who,item_id,'point-of-sale/1-json-1');
+        IF NOT FOUND THEN RAISE EXCEPTION 'Register unavailable' USING ERRCODE='WF404'; END IF;
+    END IF;
+    SELECT t.* INTO configured FROM webos_teams.project p JOIN webos_pos.till t USING(business,project)
+    WHERE (p.business,p.owner_subject,p.item)=(team,who,f.id);
+    IF NOT FOUND THEN RETURN NULL; END IF;
+    WITH receipts AS MATERIALIZED (
+        SELECT * FROM webos_pos.posting_facts(webos_pos.read_native(who,f.id,f.ordinal),configured.zone)
+    )
+    SELECT coalesce(jsonb_agg(jsonb_build_object('key',a.source_key,'actor',a.actor,'revision',r.token,
+        'number',receipt.number,'phase',receipt.phase,'day',receipt.event_day,
+        'journal',d.canonical,'accountingRevision',v.item::text||'.'||v.ordinal,'issue',retry.reason,
+        'stockEvent',stock.id) ORDER BY r.ordinal,receipt.number,receipt.phase='void'),'[]') INTO result
+    FROM webos_pos.acceptance a JOIN webos_accounting.source_decision d USING(route,source_key)
+    JOIN receipts receipt ON receipt.source_key=a.source_key
+    JOIN webos_exchange.revision_info r ON r.revision=a.revision
+    LEFT JOIN webos_pos.stock_event stock ON (stock.route,stock.source_key)=(a.route,a.source_key)
+    LEFT JOIN webos_accounting.delivery v ON v.event=d.canonical LEFT JOIN webos_accounting.retry retry ON retry.event=d.canonical
+    WHERE a.route=configured.route;
+    RETURN jsonb_build_object('route',configured.route,'decisions',result);
+END
+$$;
+
+CREATE OR REPLACE FUNCTION webos_pos.till_status(team uuid,names text[]) RETURNS jsonb
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT webos_pos.project_till_status(team,names,NULL);
+$$;
+
+CREATE FUNCTION webos_pos.catalog_till_status(team uuid,item_id uuid) RETURNS jsonb
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT webos_pos.project_till_status(team,NULL,item_id);
+$$;
+
+REVOKE ALL ON FUNCTION webos_pos.connect_project_till(uuid,text[],uuid,text,text[],uuid,text,text,jsonb,jsonb),
+    webos_pos.project_till_status(uuid,text[],uuid),
+    webos_pos.connect_catalog_till(uuid,text[],uuid,text,text[],uuid,text,text,jsonb,jsonb),
+    webos_pos.catalog_till_status(uuid,uuid),
+    webos_pos.list_projects(uuid),webos_pos.open_project(uuid,text),webos_pos.save_project(uuid,text,text,bytea) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION webos_pos.connect_catalog_till(uuid,text[],uuid,text,text[],uuid,text,text,jsonb,jsonb),
+    webos_pos.catalog_till_status(uuid,uuid),webos_pos.list_projects(uuid),
+    webos_pos.open_project(uuid,text),webos_pos.save_project(uuid,text,text,bytea) TO :"files_role";
+COMMIT;

@@ -13,7 +13,7 @@ from uuid import uuid4
 import psycopg
 
 
-def verify(database, fixtures):
+def verify(database, fixtures, *, catalog=False):
     if not database.startswith('webos_qa_'):
         raise ValueError('Expected a disposable WebOS database')
     with psycopg.connect(dbname=database) as db:
@@ -56,19 +56,39 @@ def verify(database, fixtures):
             checks.append(label)
 
         def fixture(name):
-            return json.loads((fixtures/name).read_bytes())
+            return fixtures[name] if isinstance(fixtures,dict) else json.loads((fixtures/name).read_bytes())
 
         def token(row):
             return f'{row[0]}.{row[1]}'
 
+        catalog_ids = {}
+
+        def catalog_item(name):
+            return catalog_ids.setdefault(name, uuid4())
+
+        def schema(name):
+            return 'webos_accounting' if name==book_path else 'webos_pos'
+
         def files_info(name):
+            if catalog:
+                project, title, revision, digest, size, body = sql(
+                    f'SELECT * FROM {schema(name)}.open_project(%s,NULL)',(catalog_item(name),)).fetchone()
+                return project,int(revision.rsplit('.',1)[1]),digest,size
             return sql('SELECT * FROM webos_files.file_info(%s)',([name],)).fetchone()
 
         def read(name,row):
+            if catalog:
+                return json.loads(sql(f'SELECT body FROM {schema(name)}.open_project(%s,%s)',
+                                      (catalog_item(name),token(row))).fetchone()[0])
             return json.loads(sql('SELECT webos_files.open_generated(%s,%s,%s)',([name],*row[:2])).fetchone()[0])
 
         def save(name,doc,old=None):
             payload = json.dumps(doc).encode()
+            if catalog:
+                project, title, revision, digest, size = sql(
+                    f'SELECT * FROM {schema(name)}.save_project(%s,%s,%s,%s)',
+                    (catalog_item(name),name,token(old) if old else None,payload)).fetchone()
+                return project,int(revision.rsplit('.',1)[1]),digest,size
             return sql('SELECT * FROM webos_files.accept_transfer(%s,%s,%s,%s,%s)',
                        ([name],old[2] if old else None,payload,sha256(payload).hexdigest(),token(old) if old else None)).fetchone()
 
@@ -97,18 +117,33 @@ def verify(database, fixtures):
             return json.dumps({source['backup']['products'][0]['id']:'NOTEBOOK'})
 
         def connect(name,row,to_row,source):
+            if catalog:
+                return sql('SELECT webos_pos.connect_catalog_till(%s,NULL,%s,%s,NULL,%s,%s,%s,%s::jsonb,%s::jsonb)',
+                           (business,catalog_item(name),token(row),catalog_item(book_path),token(to_row),
+                            '@primary',mapped_accounts,sku_map(source))).fetchone()[0]
             return sql('SELECT webos_pos.connect_till(%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb)',
                        (business,[name],token(row),[book_path],token(to_row),'@primary',mapped_accounts,sku_map(source))).fetchone()[0]
 
         def share(name,row,worker):
+            if catalog:
+                return sql("SELECT webos_teams.share_app_document('point-of-sale',%s,%s,%s,%s,'edit')",
+                           (business,catalog_item(name),token(row),worker[0])).fetchone()[0]
             return sql("SELECT webos_teams.share_document('point-of-sale',%s,%s,%s,%s,'edit')",
                        (business,[name],token(row),worker[0])).fetchone()[0]
 
         def take(project,name):
+            if catalog:
+                item = sql("SELECT webos_teams.take_app_document('point-of-sale',%s,%s,%s,%s)",
+                           (business,project,name,uuid4())).fetchone()[0]
+                catalog_ids[name]=item
+                return item
             return sql("SELECT webos_teams.take_document('point-of-sale',%s,%s,%s,%s)",
                        (business,project,name,uuid4())).fetchone()[0]
 
         def submit(project,name,local,expected):
+            if catalog:
+                return sql("SELECT webos_teams.submit_app_document('point-of-sale',%s,%s,%s,%s,%s)",
+                           (business,project,catalog_item(name),token(local),expected)).fetchone()[0]
             return sql("SELECT webos_teams.submit_document('point-of-sale',%s,%s,%s,%s,%s)",
                        (business,project,[name],token(local),expected)).fetchone()[0]
 
@@ -116,6 +151,8 @@ def verify(database, fixtures):
             return sql('SELECT webos_accounting.advance()').fetchone()[0]
 
         def status(name):
+            if catalog:
+                return sql('SELECT webos_pos.catalog_till_status(%s,%s)',(business,catalog_item(name))).fetchone()[0]
             return sql('SELECT webos_pos.till_status(%s,%s)',(business,[name],)).fetchone()[0]
 
         def ledger_line(event_id):
@@ -126,6 +163,15 @@ def verify(database, fixtures):
             for worker in (cashier_a,cashier_b):
                 sql('SELECT webos_teams.set_worker(%s,%s,true)',(business,worker[0]))
             till_a,till_b,accounting = save(source_a,opening_a),save(source_b,opening_b),save(book_path,book)
+            if catalog:
+                assert {row[0] for row in sql('SELECT * FROM webos_pos.list_projects(NULL)')} == {till_a[0],till_b[0]}
+                wrong_revision = (till_a[0],99,*till_a[2:])
+                denied('A stale catalog register cannot establish a route','WF409',
+                       lambda:connect(source_a,wrong_revision,accounting,opening_a))
+                denied('A stale catalog ledger cannot establish a route','WF409',
+                       lambda:connect(source_a,till_a,(accounting[0],99,*accounting[2:]),opening_a))
+                denied('The wrong app cannot open a known catalog ID','WF404',
+                       lambda:sql('SELECT * FROM webos_pos.open_project(%s,NULL)',(accounting[0],)))
             route_a=connect(source_a,till_a,accounting,opening_a)
             route_b=connect(source_b,till_b,accounting,opening_b)
             assert route_a!=route_b and connect(source_a,till_a,accounting,opening_a)==route_a
@@ -142,6 +188,9 @@ def verify(database, fixtures):
                 'Another Till A.posregister',copy,accounting,opening_a))
         with signed(visitor):
             denied('Unassigned account cannot take a till','42501',lambda:take(a,'Unauthorised.posregister'))
+            if catalog:
+                denied('A second signed account cannot open the known catalog register','WF404',lambda:files_info(source_a))
+                assert not sql('SELECT * FROM webos_pos.list_projects(NULL)').fetchall()
 
         def record_sale(project,source,opening,ref,worker,filename):
             with signed(worker):
@@ -282,9 +331,14 @@ def verify(database, fixtures):
                           (route_a,posted[0]['journal'])).fetchone()[0]
         assert prerequisites==2
         assert sql('SELECT count(*) FROM webos_accounting.event WHERE route=ANY(%s)',([route_a,route_b,historic_route],)).fetchone()==(4,)
+        if catalog:
+            known = list(catalog_ids.values())
+            assert sql('SELECT count(*) FROM webos_files.location WHERE id=ANY(%s)',(known,)).fetchone()==(0,)
+            assert sql('SELECT count(*) FROM webos_files.revision WHERE id=ANY(%s) AND opaque_digest IS NOT NULL',
+                       (known,)).fetchone()==(0,)
         sql('SET CONSTRAINTS ALL IMMEDIATE')
         db.rollback()
-        return {'signedTillSales':[3750,1250],'signedRefunds':[-1250,-1250],
+        return {'catalog':catalog,'signedTillSales':[3750,1250],'signedRefunds':[-1250,-1250],
                 'cashAfterReturns':2500,'pendingStockDeltas':[int(r[2]) for r in stock],
                 'closedStatementPreserved':True,'automaticDestinationRetry':True,'duplicateSubmissionNoEffects':True,
                 'historicalImportsNeverEmitted':True,'splitTenderTaxAndTipsBalanced':True,
@@ -292,4 +346,4 @@ def verify(database, fixtures):
 
 
 if __name__ == '__main__':
-    print(json.dumps(verify(sys.argv[1],Path(sys.argv[2])),indent=2))
+    print(json.dumps(verify(sys.argv[1],Path(sys.argv[2]),catalog='--catalog' in sys.argv[3:]),indent=2))
