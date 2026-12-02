@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
+import base64
 import json
 from pathlib import Path
 import secrets
@@ -13,11 +14,26 @@ from uuid import uuid4
 import psycopg
 
 
-def verify(database, fixtures, *, catalog=False):
-    if not database.startswith('webos_qa_'):
+def verify(database, fixtures, *, catalog=False, retirement=False, migrations=()):
+    if retirement:
+        expected,count = (('webos_qa_retired_expenses_package01',237) if migrations else
+                          ('webos_qa_retired_pos_package01',239))
+        if database != expected:
+            raise ValueError('Use the isolated till retirement restore')
+    elif not database.startswith('webos_qa_'):
         raise ValueError('Expected a disposable WebOS database')
     with psycopg.connect(dbname=database) as db:
         sql = db.execute
+        sql("SET LOCAL statement_timeout='65s'")
+        if retirement:
+            assert sql('SELECT count(*) FROM webos_release.migration').fetchone()==(count,)
+            sql('SET LOCAL ROLE webos_live_migrator')
+            for migration in migrations:
+                sql(migration)
+            sql('RESET ROLE')
+        def one(query,*args):
+            return sql(query,args).fetchone()[0]
+
         epochs = sql('SELECT t.epoch::text,a.epoch::text FROM webos_files.tree_authority t '
                      'CROSS JOIN webos_files.admission_authority a').fetchone()
         checks = []
@@ -29,18 +45,19 @@ def verify(database, fixtures, *, catalog=False):
                 (subject,'qatill'+uuid4().hex[:12],'unusable'))
             sql('INSERT INTO webos_identity.registered_session VALUES(%s,%s,%s,0,%s,%s,%s)',
                 (secrets.token_urlsafe(32),sid,subject,int(time.time())+900,x,y))
-            sql('INSERT INTO webos_teams.enrolled VALUES(%s)',(subject,))
-            sql("INSERT INTO webos_files.app_preview VALUES('point-of-sale',%s),('accounting',%s)",(subject,subject))
+            if not retirement:
+                sql('INSERT INTO webos_teams.enrolled VALUES(%s)',(subject,))
+                sql("INSERT INTO webos_files.app_preview VALUES('point-of-sale',%s),('accounting',%s)",(subject,subject))
             return subject,sid,x,y,*epochs
 
         @contextmanager
-        def signed(actor):
+        def signed(actor, ready=True):
             with db.transaction():
                 sql('SET LOCAL ROLE webos_live_files')
                 assert sql('SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user').fetchone()==(False,False)
                 for name,value in zip(('subject','session','key_x','key_y','tree_epoch','admission_epoch'),actor,strict=True):
                     sql('SELECT set_config(%s,%s,true)',('webos_files.'+name,value))
-                if sql('SELECT webos_files.open_home()').fetchone()==('pending',):
+                if ready and sql('SELECT webos_files.open_home()').fetchone()==('pending',):
                     sql("SELECT webos_files.finish_tree_home(ARRAY['Documents'])")
                 yield
                 sql('RESET ROLE')
@@ -67,7 +84,9 @@ def verify(database, fixtures, *, catalog=False):
             return catalog_ids.setdefault(name, uuid4())
 
         def schema(name):
-            return 'webos_accounting' if name==book_path else 'webos_pos'
+            if name==book_path:
+                return 'webos_accounting'
+            return 'webos_inventory' if name.endswith('.stockroom') else 'webos_pos'
 
         def files_info(name):
             if catalog:
@@ -336,13 +355,143 @@ def verify(database, fixtures, *, catalog=False):
             assert sql('SELECT count(*) FROM webos_files.location WHERE id=ANY(%s)',(known,)).fetchone()==(0,)
             assert sql('SELECT count(*) FROM webos_files.revision WHERE id=ANY(%s) AND opaque_digest IS NOT NULL',
                        (known,)).fetchone()==(0,)
+        retirement_checks=[]
+        if retirement:
+            def check(label,result):
+                assert result,label
+                retirement_checks.append(label)
+
+            def renewal(query,*args):
+                with db.transaction():
+                    sql('SET LOCAL ROLE webos_live_renewal')
+                    assert sql('SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user').fetchone()==(False,False)
+                    result=one(query,*args)
+                    sql('RESET ROLE')
+                    return result
+
+            def make_due(actor):
+                one('SELECT webos_credit.finish_signup(%s)',actor)
+                charge=str(uuid4())
+                one("SELECT webos_ledger.reserve_charge(%s,%s,9801,'Synthetic prior charge')",charge,actor)
+                one("SELECT webos_ledger.finish_charge(%s,%s,'posted')",charge,actor)
+                return one('UPDATE webos_credit.account_lifetime SET paid_through='
+                           'floor(extract(epoch FROM clock_timestamp()))-60 WHERE subject=%s RETURNING paid_through',actor)
+
+            def expire(actor,due):
+                return renewal('SELECT webos_credit.process_due(%s,%s)',actor,due)
+
+            def purge(actor):
+                return renewal('SELECT webos_credit.purge_retired_files(%s)',actor)
+
+            def surviving(actor,row):
+                return [r[0] for r in sql('SELECT ordinal FROM webos_files.revision WHERE (subject,id)=(%s,%s) ORDER BY ordinal',
+                                           (actor,row[0]))]
+
+            def exact(actor,row):
+                body=one('SELECT webos_files.revision_bytes(%s,%s,%s)',actor,*row[:2])
+                return sha256(body).hexdigest()==row[2]
+
+            with signed(manager):
+                unused=deepcopy(opening_a)
+                unused['projectId']=str(uuid4())
+                unused['shop'].update(id='unused-till',name='Unused retirement till')
+                unused_path='Unused till.posregister'
+                unused_row=save(unused_path,unused)
+                unused_route=connect(unused_path,unused_row,files_info(book_path),unused)
+                solo_path='Manual receipts.posregister'
+                solo=deepcopy(reference_a)
+                solo['projectId']=str(uuid4())
+                solo_row=save(solo_path,solo)
+                photo=read(solo_path,solo_row)
+                image='pos-data/product-images/'+photo['backup']['products'][0]['id']+'.jpg'
+                raw=('Synthetic unused product photo '+uuid4().hex).encode()
+                photo['assets'].append(dict(path=image,type='image/jpeg',size=len(raw)))
+                photo['files'][image]=base64.b64encode(raw).decode()
+                photo['backup']['products'][0]['photo']=True
+                draft_only=save(solo_path,photo,solo_row)
+
+                stock_path='Register stockroom.stockroom'
+                initial_stock=save(stock_path,fixture('Stock - Start.stockroom'))
+                stockroom=read(stock_path,initial_stock)
+                products=stockroom['backup']['data']['products']
+                first_shelf,second_shelf=[shelf['id'] for shelf in stockroom['backup']['data']['locations']]
+                notebook=dict(deepcopy(products[0]),id='notebook-for-pos',name='Pocket notebook',sku='NOTEBOOK',
+                              unit='each',trackExpiry=False,stock={first_shelf:10,second_shelf:2},quantity=12,locationId=first_shelf)
+                products.append(notebook)
+                ready_stock=save(stock_path,stockroom,initial_stock)
+                for route,shelf in ((route_a,first_shelf),(route_b,second_shelf),(unused_route,first_shelf)):
+                    connector='connect_catalog_till' if catalog else 'connect_till'
+                    assert one(f'SELECT webos_inventory.{connector}(%s,%s,%s,%s,%s)',business,
+                               ready_stock[0] if catalog else [stock_path],token(ready_stock),route,shelf)==route
+                retained_a,retained_b=files_info(source_a),files_info(source_b)
+
+            manager_due=make_due(manager[0])
+            cashier_due=make_due(cashier_a[0])
+            check('Pending stock alone defers retirement of the stockroom owner',
+                  expire(manager[0],manager_due)=='deferred'
+                  and one('SELECT count(*) FROM webos_inventory.till_route r JOIN webos_pos.stock_event e USING(route) '
+                          'WHERE r.business=%s AND NOT EXISTS(SELECT FROM webos_inventory.delivery d WHERE d.event=e.id)',business)==3)
+            check('An expired cashier can retire while the manager still holds their stock movements',
+                  expire(cashier_a[0],cashier_due)=='retiring' and purge(cashier_a[0])['deferred']==0)
+            check('Only submitted editions of the cashier’s working copy remain',
+                  surviving(cashier_a[0],draft_a)==[draft_a[1],current[1],second[1]]
+                  and all(exact(cashier_a[0],row) for row in (draft_a,current,second)))
+            with signed(manager):
+                for _ in range(3):
+                    assert one('SELECT webos_inventory.advance()')==0
+                assert one('SELECT webos_inventory.advance()') is None
+                final_stock_row=files_info(stock_path)
+                received=read(stock_path,final_stock_row)
+                received_notebook=next(p for p in received['backup']['data']['products'] if p['id']==notebook['id'])
+                check('The active manager receives both sales and the return after the cashier retires',
+                      received_notebook['stock']=={first_shelf:8,second_shelf:1} and received_notebook['quantity']==9)
+                denied('Files cannot call the internal Inventory deliver function','42501',lambda:one(
+                    'SELECT webos_inventory.deliver(%s,%s)',business,posted[0]['stockEvent']))
+                check('Stock retries retain the same three receipts and the accepted edition',
+                      one('SELECT webos_inventory.advance()') is None and files_info(stock_path)==final_stock_row)
+            check('Manager retirement becomes eligible after stock delivery and skips on retry',
+                  expire(manager[0],manager_due)=='retiring' and expire(manager[0],manager_due)=='skipped')
+            denied('New stock events cannot commit against the retired stockroom','WF409',lambda:sql(
+                "INSERT INTO webos_pos.stock_event(route,source_key,day) VALUES(%s,'post-expiry',date '2026-12-02')",(route_a,)))
+            swept=purge(manager[0])
+            assert swept['deferred']==0,swept
+            check('Manual receipts and drawer close keep their exact accepted edition',
+                  surviving(manager[0],solo_row)==[solo_row[1]] and draft_only[1]!=solo_row[1] and exact(manager[0],solo_row))
+            check('The private photo, unused till mapping and dormant stock route are removed',
+                  not one('SELECT EXISTS(SELECT FROM webos_files.content WHERE digest=%s)',sha256(raw).hexdigest())
+                  and not one('SELECT EXISTS(SELECT FROM webos_pos.till WHERE route=%s)',unused_route)
+                  and not one('SELECT EXISTS(SELECT FROM webos_inventory.till_route WHERE route=%s)',unused_route))
+            check('The signed till history, historical import and stockroom edition still match their accepted digests',
+                  all(exact(manager[0],row) for row in (retained_a,retained_b,historic_row,final_stock_row)))
+            check('The accepted actor, accounting and stock receipts all survive owner retirement',
+                  one('SELECT count(*) FROM webos_pos.acceptance a JOIN webos_inventory.delivery d '
+                      'ON d.event IN (SELECT id FROM webos_pos.stock_event e WHERE (e.route,e.source_key)=(a.route,a.source_key)) '
+                      'WHERE a.route=ANY(%s)',[route_a,route_b])==3
+                  and one('SELECT count(*) FROM webos_accounting.event e JOIN webos_accounting.delivery d USING(event) '
+                          'WHERE e.route=ANY(%s)',[route_a,route_b])==4
+                  and one('SELECT count(*) FROM webos_pos.acceptance WHERE route=%s AND actor=%s',route_a,cashier_a[0])==3)
+            with signed(manager, ready=False):
+                denied('Retired manager cannot reopen their register','42501',lambda:read(source_a,retained_a))
+            with signed(cashier_b):
+                check('The remaining cashier sees only their own read-only archived till',sql(
+                    "SELECT project,permission FROM webos_teams.document_sources('point-of-sale')").fetchall()==[(b,'read')])
+                copied=take(b,'Restored Till B.posregister')
+                copy_row=files_info('Restored Till B.posregister')
+                check('The active cashier reopens the exact accepted receipt at their own till',
+                      copied==copy_row[0] and copy_row[2]==retained_b[2])
+                denied('A prior edit grant cannot submit to a retired till','42501',
+                       lambda:submit(b,'Restored Till B.posregister',copy_row,token(retained_b)))
+            with signed(visitor):
+                denied('An unrelated account cannot take either archived till','42501',lambda:take(b,'Guessed till.posregister'))
+            check('Another sweep leaves the retained register history intact',purge(manager[0])==dict(
+                removed=0,directories=0,content=0,preserved=swept['preserved'],deferred=0))
         sql('SET CONSTRAINTS ALL IMMEDIATE')
         db.rollback()
         return {'catalog':catalog,'signedTillSales':[3750,1250],'signedRefunds':[-1250,-1250],
                 'cashAfterReturns':2500,'pendingStockDeltas':[int(r[2]) for r in stock],
                 'closedStatementPreserved':True,'automaticDestinationRetry':True,'duplicateSubmissionNoEffects':True,
                 'historicalImportsNeverEmitted':True,'splitTenderTaxAndTipsBalanced':True,
-                'roleAndDecisionChecks':checks,'testDataRolledBack':True}
+                'roleAndDecisionChecks':checks,'retirementChecks':retirement_checks,'testDataRolledBack':True}
 
 
 if __name__ == '__main__':

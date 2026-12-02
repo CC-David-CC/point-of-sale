@@ -14,6 +14,8 @@ Save one till per managed project. In **Till posting**, select a saved Accountin
 
 The business and portable or shop identity identify one origin. A route and receipt decision key identify one accepted decision. Its actor and source revision stand separately from its Accounting delivery receipt. A stock event has independent SKU quantities by event and a reference to the original movement when restocked or voided. Returned counts and links on the sale are regenerated from the return lines. The journal outbox and stock outbox commit with the accepted decision. The existing Accounting worker retries eligible journals during signed activity of the destination owner. Inventory consumes the separate stock outbox in its own integration. The posting dialog distinguishes queued stock from delivered journals.
 
+Retirement keeps the accepted editions of standalone receipts, recorded drawer activity, completed stock movements and submitted till decisions. It removes unsubmitted cashier edits and unreferenced draft photos. A retiring cashier's submitted edition and actor remain available to Inventory delivery. An active cashier can reopen their explicitly shared archived till as a read-only copy. A posting connection confers no read access.
+
 ## Physical phone replay
 
 1. Open Office → Point of Sale and add a custom item to the register. Open the cart, charge the shown total, select Cash and complete the sale. Choose View to inspect the receipt. Use the receipt image download to obtain a local copy.
