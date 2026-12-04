@@ -18,7 +18,7 @@ Retirement keeps the accepted editions of standalone receipts, recorded drawer a
 
 ## Physical phone replay
 
-1. Open Office → Point of Sale and add a custom item to the register. Open the cart, charge the shown total, select Cash and complete the sale. Choose View to inspect the receipt. Use the receipt image download to obtain a local copy.
+1. Open Management → Finance & Sales → Point of Sale and add a custom item to the register. Open the cart, charge the shown total, select Cash and complete the sale. Choose View to inspect the receipt. Use the receipt image download to obtain a local copy.
 2. Save as Review.posregister, close and sign in again. Reopen from My files. Open Receipts and check the item, tender and total. Record another test sale, save and reopen to verify both receipt numbers.
 3. Try Save as at a separate occupied name with an edit pending. Check both the edit and the existing file survive.
 4. In Anon, record a separate test cash sale. Save and reopen the temporary register in the same tab. Check a fresh guest session has separate Files.

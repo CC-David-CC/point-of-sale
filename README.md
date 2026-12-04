@@ -1,6 +1,6 @@
 # Point of Sale for WebOS
 
-Build a product catalog, record a cash sale, and download or print the receipt. Open **Office → Point of Sale**. The register supports manual tender recording and can complete a cash sale while offline.
+Build a product catalog, record a cash sale, and download or print the receipt. Open **Management → Finance & Sales → Point of Sale**. The register supports manual tender recording and can complete a cash sale while offline.
 
 When signed in, use **Save** and **Open** in Point of Sale to keep and reopen registers under your WebOS account. **Download** produces an editable `.posregister` copy. **My files** can open a separate register file. Anon registers are temporary within the guest session.
 
