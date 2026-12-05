@@ -19,7 +19,18 @@ export function mount(host) {
     const {installTeamProjects} = await import('./team-projects.mjs');
     const {installTillPosting} = await import('./native/till-posting.mjs');
     await installTeamProjects(view,context,controller.signal,manifest);
-    if (context.valid() && !controller.signal.aborted) installTillPosting(view,host,context,controller.signal,projectStore,accountingProjects);
+    if (!context.valid() || controller.signal.aborted) return;
+    const editor = view.element.querySelector('.binary-studio-native');
+    Object.defineProperty(editor,'webosReviewPosTransfer',{value:async (reference,principal) => {
+      if (controller.signal.aborted || !context.valid()) throw Error('Sign in again to verify the transfer.');
+      const {acceptedRevision} = view.inspect();
+      if (!acceptedRevision) throw Error('Save and connect the register before taking CodiCoin.');
+      const review = await context.files.request('till-review-cc',{resource:manifest.id,project:acceptedRevision.split('.')[0],
+        revision:acceptedRevision,reference,principal});
+      if (review.issue) throw Error(review.issue);
+      return review;
+    }});
+    installTillPosting(view,host,context,controller.signal,projectStore,accountingProjects);
   }).catch(error => {
     if (!controller.signal.aborted && ![403,404].includes(error.status)) console.warn('Till controls unavailable.',error.message);
   });

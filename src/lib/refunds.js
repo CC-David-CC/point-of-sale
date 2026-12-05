@@ -57,7 +57,7 @@ export function refundState(receipt) {
  */
 export function canRefund(receipt) {
   return !!receipt && !isRefund(receipt) && !receipt.voidedAt
-    && !receipt.pendingSync && refundState(receipt) !== 'full';
+    && !receipt.pendingSync && !receipt.ccSettlement && refundState(receipt) !== 'full';
 }
 
 /** Everything still refundable: the default the dialog opens on. */

@@ -19,7 +19,7 @@
  */
 
 import { round2 } from './util.js';
-import { receiptPayments } from './payments.js';
+import { receiptPayments, receiptPaymentMethod } from './payments.js';
 import { isRefund } from './refunds.js';
 
 /** Paid-in and paid-out magnitudes of a day's movements. */
@@ -54,10 +54,11 @@ export function daySummary({ date, day = null, sales = [] }) {
   let tipTotal = 0;
   for (const receipt of live) {
     for (const tender of receiptPayments(receipt)) {
-      const row = byMethod.get(tender.method) || { method: tender.method, amount: 0, count: 0 };
+      const method = receiptPaymentMethod(receipt,tender);
+      const row = byMethod.get(method) || { method, amount: 0, count: 0 };
       row.amount = round2(row.amount + (Number(tender.amount) || 0));
       row.count++;
-      byMethod.set(tender.method, row);
+      byMethod.set(method, row);
       // Tips ride on the tender but are not takings: counted apart, so the
       // terminal batch (amount + tip) and revenue both still reconcile.
       const tip = Math.max(0, Number(tender.tip) || 0);

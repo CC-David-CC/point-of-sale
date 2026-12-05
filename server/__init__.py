@@ -81,6 +81,18 @@ def dispatch(store, principal, request):
         raise Denied('Unknown Point of Sale command')
     if operation in PROJECT_FIELDS:
         return project_request(store,principal,request)
+    if operation == 'till-review-cc':
+        exact(request, ('resource','operation','project','revision','reference','principal'))
+        project = identifier(request['project'])
+        project_revision(project,request['revision'])
+        reference, amount = request['reference'], request['principal']
+        if (not isinstance(reference,str) or not re.fullmatch(r'transfer:[a-f0-9]{64}',reference)
+            or not isinstance(amount,str) or not re.fullmatch(r'[1-9][0-9]{0,18}',amount)):
+            raise Denied('Enter the transfer reference and agreed whole CC amount')
+        with store.tree(principal) as db:
+            result, = db.execute('SELECT webos_pos.review_cc(%s,%s,%s,%s)',
+                                 (project,request['revision'],reference,amount)).fetchone()
+        return result
     if operation in TEAM_FIELDS or operation in TEAM_CATALOG_FIELDS:
         result = dispatch_project(store,principal,request,app='point-of-sale',catalog_projects=True)
         if operation == 'team-app-submit':

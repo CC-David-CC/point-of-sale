@@ -102,11 +102,16 @@ export function receiptDoc(receipt, settings = {}) {
     // customer gained, not the sale's own negative.
     const issued = refund && t.method === 'credit';
     payments.push({
-      label: issued ? 'Store credit issued' : `${paymentMethodInfo(t.method).label}${refund ? ' refunded' : ''}`,
+      label: receipt.ccSettlement ? 'CodiCoin tender' : issued
+        ? 'Store credit issued' : `${paymentMethodInfo(t.method).label}${refund ? ' refunded' : ''}`,
       value: money(issued
         ? Math.abs(Number(t.amount) || 0)
         : t.tendered ?? round2((Number(t.amount) || 0) + Math.max(0, Number(t.tip) || 0))),
     });
+  }
+  if (receipt.ccSettlement) {
+    payments.push({ label: 'Transfer principal', value: `${receipt.ccSettlement.principal} CC` });
+    payments.push({ label: 'Transfer reference', value: receipt.ccSettlement.reference });
   }
   if (change > 0) payments.push({ label: 'Change', value: money(change) });
   // The balance is what a customer keeps this copy for - proof that the money

@@ -2119,6 +2119,11 @@ body.cart-bar-up .toast-root {
   margin-bottom: 0;
 }
 
+.rcpt-pay .rcpt-row > :last-child {
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
 .rcpt-note {
   margin-top: 8px;
   font-size: 12.5px;

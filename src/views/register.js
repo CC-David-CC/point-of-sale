@@ -3,7 +3,7 @@ import { icon } from '../ui/icons.js';
 import { openModal, confirmDialog, chooseDialog } from '../ui/modal.js';
 import { toast } from '../ui/toast.js';
 import {
-  store, PAYMENT_METHODS, CASH_METHODS, CREDIT_METHOD, paymentMethodInfo,
+  store, PAYMENT_METHODS, CASH_METHODS, CREDIT_METHOD, CC_METHOD, paymentMethodInfo,
   receiptChange, receiptTip, MAX_NOTE, cleanQuickNotes,
 } from '../lib/store.js';
 import { formatTime, formatAgo, shiftDate } from '../lib/dates.js';
@@ -1734,6 +1734,8 @@ export function registerView() {
     let method = 'cash';
     /** Raw text of the amount / cash-received field. */
     let typed = '';
+    let ccRef = '';
+    let ccPrincipal = '';
     /** Tips, when the shop records them: a typed gratuity on a card/other
         tender, or one tap turning a cash overpay's change into the tip. */
     const tipsOn = !!store.settings.tipsEnabled;
@@ -1976,9 +1978,10 @@ export function registerView() {
     const remainingCents = () => Math.max(0, totalCents - paidCents());
     const remaining = () => fromCents(remainingCents());
 
-    const methodSeg = (onPick) => {
-      settleMethod();
-      const shown = methodsNow();
+    const methodSeg = (onPick, allowCC = false) => {
+      const cc = allowCC && totalCents > 0 && store.project?.shop && store.project?.reviewCC;
+      if (method !== 'cc' || !cc) settleMethod();
+      const shown = cc ? [...methodsNow(), CC_METHOD] : methodsNow();
       const seg = el('div.seg.seg-block', {
         role: 'group',
         'aria-label': 'Payment method',
@@ -2079,12 +2082,13 @@ export function registerView() {
       return true;
     }
 
-    async function complete(btn, payments) {
+    async function complete(btn, payments, ccTerms = null) {
       btn.disabled = true;
       completing = true;
       const label = btn.textContent;
       btn.textContent = 'Recording…';
       try {
+        const ccSettlement = ccTerms ? await store.project.reviewCC(ccTerms.reference, ccTerms.principal) : null;
         const receipt = await store.completeSale({
           lines: cart,
           orderDiscount,
@@ -2093,6 +2097,7 @@ export function registerView() {
           customerId: customer?.id || null,
           reward: redeemingRecord(),
           loyalty: postSaleLoyalty(),
+          ccSettlement,
         });
         completing = false;
         modal.close();
@@ -2114,7 +2119,7 @@ export function registerView() {
         completing = false;
         btn.disabled = false;
         btn.textContent = label;
-        const said = explains(err);
+        const said = ccTerms || explains(err);
         toast(said ? err.message : 'Couldn’t record the sale. Check your connection',
           { icon: said ? 'alert' : 'wifiOff', duration: said ? 6000 : undefined });
       }
@@ -2126,6 +2131,7 @@ export function registerView() {
         label survives any re-render (picking a customer rebuilds the sheet
         while the tip field still holds its value). */
     const completeLabel = () => {
+      if (method === 'cc') return `Verify transfer and record sale · ${money(totals.total)}`;
       if (method === 'credit' && creditAvailable() < totalCents) return 'Not enough store credit';
       const tip = method !== 'cash' && method !== 'credit' ? parseAmount(tipTyped) : null;
       return tip > 0
@@ -2148,7 +2154,7 @@ export function registerView() {
           el('span.pay-total-value', {}, money(totals.total))),
         customerRow(renderSingle),
         loyaltyRow(renderSingle),
-        methodSeg(renderSingle),
+        methodSeg(renderSingle, true),
         creditNote(),
       ].filter(Boolean);
 
@@ -2199,6 +2205,20 @@ export function registerView() {
           changeRow
         );
         renderChange();
+      } else if (method === 'cc') {
+        const reference = el('input.input', {
+          type: 'text', maxLength: 73, value: ccRef, 'aria-label': 'Ledger transfer reference',
+          oninput: () => { ccRef = reference.value; },
+        });
+        const principal = el('input.input', {
+          type: 'text', inputmode: 'numeric', maxLength: 19, value: ccPrincipal, 'aria-label': 'Agreed CC received',
+          oninput: () => { ccPrincipal = principal.value; },
+        });
+        parts.push(
+          el('p.small.field-note', {}, 'Enter the cashier and customer’s agreed CC amount for this sale and the posted Ledger reference. The payer’s transfer fee is separate.'),
+          el('label.field', {}, el('span.label', {}, 'Ledger transfer reference'), reference),
+          el('label.field', {}, el('span.label', {}, 'Agreed CC received'), principal)
+        );
       } else if (method === 'credit') {
         const available = creditAvailable();
         parts.push(el('div.field', {},
@@ -2229,6 +2249,15 @@ export function registerView() {
         type: 'button',
         disabled: shortOfCredit,
         onclick: (e) => {
+          if (method === 'cc') {
+            const reference = ccRef.trim(), principal = ccPrincipal.trim();
+            if (!/^transfer:[a-f0-9]{64}$/.test(reference) || !/^[1-9][0-9]{0,18}$/.test(principal)) {
+              toast('Enter the Ledger transfer reference and agreed whole CC amount.', { icon: 'alert' });
+              return;
+            }
+            complete(e.currentTarget, [{ method: 'other', amount: totals.total }], { reference, principal });
+            return;
+          }
           const tender = { method, amount: totals.total };
           if (method === 'cash') {
             // Empty input means exact cash; anything typed must cover the
@@ -2269,7 +2298,7 @@ export function registerView() {
       parts.push(
         noteField(renderSingle),
         completeBtn,
-        totalCents > 0 && el('button.btn.btn-ghost.btn-block.pay-split-btn', {
+        totalCents > 0 && method !== 'cc' && el('button.btn.btn-ghost.btn-block.pay-split-btn', {
           type: 'button',
           html: icon('split', 15, 2),
           // A typed partial amount carries over: it's usually why the cashier
@@ -2489,11 +2518,13 @@ export function registerView() {
     const tip = receiptTip(receipt);
     const body = el('div.sale-done', {},
       el('div.sale-done-icon', { html: icon('circleCheck', 34, 1.8) }),
-      el('h3.sale-done-title', {}, `Sale complete · ${money(receipt.total)}`),
+      el('h3.sale-done-title', {}, `${receipt.ccSettlement ? 'Transfer verified' : 'Sale complete'} · ${money(receipt.total)}`),
       change > 0
         ? el('p.sale-done-change', {}, 'Change due ', el('strong', {}, money(change)))
         : el('p.sale-done-sub', {}, `Receipt #${receipt.number}`),
       tip > 0 && el('p.sale-done-sub', {}, `Tip ${money(tip)} recorded`),
+      receipt.ccSettlement && el('p.sale-done-sub', {},
+        'Save the register. For a working copy, submit the saved changes before handing over the goods.'),
       // The sale is recorded either way; say where it is rather than pretend.
       receipt.pendingSync && el('p.sale-done-sub', {},
         'Saved on this device. It syncs when you’re back online'),

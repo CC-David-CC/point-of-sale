@@ -31,12 +31,19 @@ export const CREDIT_METHOD = PAYMENT_METHODS.find((m) => m.value === 'credit');
  */
 export const SPLIT_METHOD = { value: 'split', label: 'Split', icon: 'split' };
 
+export const CC_METHOD = { value: 'cc', label: 'CodiCoin', icon: 'wallet' };
+
 export function paymentMethodInfo(method) {
   if (method === SPLIT_METHOD.value) return SPLIT_METHOD;
+  if (method === CC_METHOD.value) return CC_METHOD;
   // Named, not positional: 'other' is the honest label for a tender this
   // build doesn't recognize, and it must stay that whatever is added above.
   return PAYMENT_METHODS.find((m) => m.value === method)
     || PAYMENT_METHODS.find((m) => m.value === 'other');
+}
+
+export function receiptPaymentMethod(receipt, tender) {
+  return tender.method === 'other' && receipt.ccSettlement ? CC_METHOD.value : tender.method;
 }
 
 /**
@@ -59,7 +66,7 @@ export function receiptPayments(receipt) {
 export function paymentKindOf(receipt) {
   const tenders = receiptPayments(receipt);
   if (tenders.length > 1) return SPLIT_METHOD.value;
-  return tenders[0]?.method || 'other';
+  return tenders.length ? receiptPaymentMethod(receipt,tenders[0]) : 'other';
 }
 
 /** Total change handed back across a receipt's tenders. */

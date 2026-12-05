@@ -154,7 +154,7 @@ export const ADJUST_REASONS = [
 // the store keep working; the definitions live in lib/payments.js, which knows
 // nothing about storage.
 export {
-  PAYMENT_METHODS, CASH_METHODS, CREDIT_METHOD, SPLIT_METHOD, paymentMethodInfo,
+  PAYMENT_METHODS, CASH_METHODS, CREDIT_METHOD, CC_METHOD, SPLIT_METHOD, paymentMethodInfo,
   receiptPayments, paymentKindOf, receiptChange, receiptTip,
 } from './payments.js';
 
@@ -1876,7 +1876,7 @@ class Store extends EventTarget {
     };
 
     const resolve = (t, amount) => {
-      const method = paymentMethodInfo(t?.method).value;
+      const method = paymentMethodInfo(t?.method === 'cc' ? 'other' : t?.method).value;
       const entry = { method, amount };
       const tip = round2(clamp(Number(t?.tip) || 0, 0, MAX_AMOUNT));
       if (tip > 0) entry.tip = tip;
@@ -1902,8 +1902,8 @@ class Store extends EventTarget {
 
     // A fully discounted sale still records how it was settled.
     if (!out.length && totalCents === 0) {
-      const method = paymentMethodInfo(payments?.[0]?.method ?? payment?.method).value;
-      out.push({ method, amount: 0 });
+      const selected = payments?.[0]?.method ?? payment?.method;
+      out.push({ method: paymentMethodInfo(selected === 'cc' ? 'other' : selected).value, amount: 0 });
     }
 
     const paid = out.reduce((a, t) => a + toCents(t.amount), 0);
@@ -1922,7 +1922,7 @@ class Store extends EventTarget {
    */
   async completeSale({
     lines, orderDiscount = null, payment, payments, note = '', customerId = null,
-    reward = null, loyalty = null,
+    reward = null, loyalty = null, ccSettlement = null,
   }) {
     const cart = computeCart(lines, {
       orderDiscount,
@@ -1931,6 +1931,11 @@ class Store extends EventTarget {
     if (!cart.lines.length || cart.itemCount <= 0) throw new Error('Nothing to charge.');
 
     const tenders = Store.#resolveTenders({ payments, payment }, cart.total);
+    if (ccSettlement && (cart.total <= 0 || tenders.length !== 1 || tenders[0].method !== 'other'
+      || tenders[0].tip || !/^transfer:[a-f0-9]{64}$/.test(ccSettlement.reference)
+      || !/^[1-9][0-9]{0,18}$/.test(ccSettlement.principal))) {
+      throw new Error('CodiCoin requires one verified transfer for the full sale.');
+    }
 
     // Store credit draws on a balance, so it needs a customer and enough of
     // one. Checked before anything is applied: a sale settled against credit
@@ -2035,6 +2040,7 @@ class Store extends EventTarget {
       total: cart.total,
       payments: tenders,
     };
+    if (ccSettlement) receipt.ccSettlement = { reference: ccSettlement.reference, principal: ccSettlement.principal };
     if (note.trim()) receipt.note = note.trim().slice(0, MAX_NOTE);
 
     /**
@@ -2345,6 +2351,7 @@ class Store extends EventTarget {
     const originalMonth = await this.loadMonth(originalKey);
     const original = originalMonth.find((s) => s.id === receiptId);
     if (!original) throw new Error('That receipt is no longer here.');
+    if (original.ccSettlement) throw new Error('A CodiCoin return requires a separately confirmed outgoing payment.');
     if (original.voidedAt) throw new Error('A voided sale can’t be refunded.');
     if (isRefund(original)) throw new Error('A refund can’t be refunded.');
     // The refund would land in the cloud while the note of how much of the sale
@@ -2397,7 +2404,7 @@ class Store extends EventTarget {
       taxTotal: plan.taxTotal,
       taxes: plan.taxes,
       total: plan.total,
-      payments: [{ method: paymentMethodInfo(method).value, amount: plan.total }],
+      payments: [{ method: paymentMethodInfo(method === 'cc' ? 'other' : method).value, amount: plan.total }],
     };
     if (note.trim()) receipt.note = note.trim();
     // A refund is its own customer-facing document; it carries the identity
@@ -2531,6 +2538,7 @@ class Store extends EventTarget {
     const sales = await this.loadMonth(key);
     const sale = sales.find((s) => s.id === id);
     if (!sale || sale.voidedAt) return null;
+    if (sale.ccSettlement) throw new Error('A confirmed CodiCoin payment cannot be voided.');
     // Voiding either of these would double-count the money that came back.
     if (isRefund(sale)) throw new Error('A refund can’t be voided.');
     if (sale.refunds?.length) throw new Error('This sale has a refund against it.');

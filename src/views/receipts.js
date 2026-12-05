@@ -495,7 +495,7 @@ export function receiptsView() {
         }, ' Refund'),
         // Void is for "I rang this up by mistake"; once money has moved, a
         // refund is the honest record and voiding would double-count it.
-        !sale.voidedAt && !isRefund(sale) && !sale.refunds?.length && !waiting
+        !sale.voidedAt && !isRefund(sale) && !sale.refunds?.length && !waiting && !sale.ccSettlement
           && el('button.btn.btn-ghost.btn-danger-ghost.grow', {
             html: icon('ban', 16, 2),
             onclick: async () => {
@@ -701,7 +701,8 @@ export function receiptsView() {
         el('h3.pay-section', {}, 'Refund with'),
         seg,
         creditRow,
-        tracksStock() ? el('div.field.check-field', { style: { margin: '14px 0' } },
+        // A named register can post stock to Inventory while its own counts are off.
+        (store.project?.shop || tracksStock()) ? el('div.field.check-field', { style: { margin: '14px 0' } },
           restockToggle,
           el('label', { htmlFor: 'refund-restock' }, 'Put the returned items back in stock')
         ) : null,

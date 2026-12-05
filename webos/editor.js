@@ -39,6 +39,7 @@ function projectStorage(identity,doc,shop){
   }
   return {
     shop,
+    get reviewCC(){return window.frameElement?.webosReviewPosTransfer;},
     user:{uuid:identity.owner,username:identity.displayName},
     records:{async get(key){return records.get(key)??null;},async set(key,value){records.set(key,value);}},
     cache:{getItem:key=>cache.get(key)??null,setItem:(key,value)=>cache.set(key,String(value)),removeItem:key=>cache.delete(key)},

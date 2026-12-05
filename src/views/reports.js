@@ -3,7 +3,7 @@ import { icon } from '../ui/icons.js';
 import { openModal } from '../ui/modal.js';
 import { toast } from '../ui/toast.js';
 import { store, PAYMENT_METHODS, receiptPayments, paymentMethodInfo } from '../lib/store.js';
-import { receiptTip } from '../lib/payments.js';
+import { CC_METHOD, receiptPaymentMethod, receiptTip } from '../lib/payments.js';
 import { isRefund } from '../lib/refunds.js';
 import { profitSummary, lineNetCents, lineCostCents } from '../lib/profit.js';
 import { taxSummary, taxRowLabel } from '../lib/tax-report.js';
@@ -757,10 +757,11 @@ export function reportsView() {
     const tips = new Map();
     for (const s of live) {
       for (const t of receiptPayments(s)) {
-        const row = agg.get(t.method) || { count: 0, total: 0 };
+        const method = receiptPaymentMethod(s,t);
+        const row = agg.get(method) || { count: 0, total: 0 };
         row.count++;
         row.total = round2(row.total + (Number(t.amount) || 0));
-        agg.set(t.method, row);
+        agg.set(method, row);
         const tip = Math.max(0, Number(t.tip) || 0);
         if (tip > 0) tips.set(t.method, round2((tips.get(t.method) || 0) + tip));
       }
@@ -768,7 +769,7 @@ export function reportsView() {
     const splits = live.filter((s) => receiptPayments(s).length > 1).length;
     return el('section.card', { 'aria-label': 'Payment methods' },
       el('div.card-head', {}, el('h2.card-title', {}, 'Payments')),
-      el('div.kv-list', {}, PAYMENT_METHODS.filter((m) => agg.has(m.value)).map((m) => {
+      el('div.kv-list', {}, [...PAYMENT_METHODS, CC_METHOD].filter((m) => agg.has(m.value)).map((m) => {
         const row = agg.get(m.value);
         return el('div.kv-row', {},
           el('span.kv-ic', { html: icon(m.icon, 16, 1.8) }, ` ${m.label}`),
