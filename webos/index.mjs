@@ -18,6 +18,7 @@ export function mount(host) {
     if (!context.valid() || controller.signal.aborted) return;
     const {installTeamProjects} = await import('./team-projects.mjs');
     const {installTillPosting} = await import('./native/till-posting.mjs');
+    const {installSelfCheckout} = await import('./native/self-checkout.mjs');
     await installTeamProjects(view,context,controller.signal,manifest);
     if (!context.valid() || controller.signal.aborted) return;
     const editor = view.element.querySelector('.binary-studio-native');
@@ -31,6 +32,7 @@ export function mount(host) {
       return review;
     }});
     installTillPosting(view,host,context,controller.signal,projectStore,accountingProjects);
+    installSelfCheckout(view,context,controller.signal);
   }).catch(error => {
     if (!controller.signal.aborted && ![403,404].includes(error.status)) console.warn('Till controls unavailable.',error.message);
   });

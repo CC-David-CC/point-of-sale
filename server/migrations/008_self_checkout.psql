@@ -1,0 +1,327 @@
+BEGIN;
+
+CREATE TABLE webos_pos.self_checkout_lane (
+    route uuid PRIMARY KEY REFERENCES webos_pos.till(route)
+);
+CREATE TABLE webos_pos.card_checkout (
+    id uuid PRIMARY KEY,
+    route uuid NOT NULL REFERENCES webos_pos.self_checkout_lane,
+    actor text NOT NULL REFERENCES webos_identity.subject,
+    item uuid NOT NULL,
+    basket jsonb NOT NULL,
+    cents bigint NOT NULL CHECK(cents>0),
+    test_token text NOT NULL CHECK(test_token IN ('tok_test_approve','tok_test_decline')),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    processor_reference text UNIQUE,
+    outcome text CHECK(outcome IN ('captured','declined')),
+    accepted_revision text,
+    receipt_number bigint,
+    CHECK ((outcome IS NULL)=(processor_reference IS NULL)),
+    CHECK ((accepted_revision IS NULL)=(receipt_number IS NULL)),
+    CHECK (accepted_revision IS NULL OR outcome IS NOT DISTINCT FROM 'captured')
+);
+CREATE UNIQUE INDEX card_checkout_pending_lane ON webos_pos.card_checkout(route) WHERE outcome IS NULL;
+ALTER TABLE webos_pos.self_checkout_lane ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_pos.card_checkout ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON webos_pos.self_checkout_lane,webos_pos.card_checkout FROM PUBLIC;
+
+-- A cashier can work from an assigned copy. Both the lane and its history
+-- are bound to the business-owned original register.
+CREATE FUNCTION webos_pos.checkout_till(item_id uuid) RETURNS webos_pos.till
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_teams.document_actor('point-of-sale','replace'); lane webos_pos.till;
+BEGIN
+    SELECT t.* INTO lane FROM webos_teams.project p JOIN webos_pos.till t USING(business,project)
+    WHERE (p.owner_subject,p.item)=(who,item_id);
+    IF FOUND THEN
+        IF webos_teams.manager(lane.business) IS DISTINCT FROM who THEN
+            RAISE EXCEPTION 'Till manager required' USING ERRCODE='42501';
+        END IF;
+    ELSE
+        SELECT t.* INTO lane FROM webos_teams.working_copy c JOIN webos_pos.till t USING(business,project)
+        WHERE (c.worker,c.item)=(who,item_id);
+        IF FOUND THEN
+            PERFORM webos_teams.assigned_project(lane.business,lane.project,'point-of-sale',
+                'point-of-sale.edit-project','replace');
+        END IF;
+    END IF;
+    RETURN lane;
+END
+$$;
+
+CREATE FUNCTION webos_pos.checkout_result(attempt webos_pos.card_checkout) RETURNS jsonb
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+    SELECT jsonb_build_object('id',attempt.id,'state',coalesce(attempt.outcome,'pending'),'cents',attempt.cents,
+        'reference',attempt.processor_reference,'revision',attempt.accepted_revision,'number',attempt.receipt_number);
+$$;
+
+CREATE FUNCTION webos_pos.self_checkout_status(item_id uuid,enable boolean) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_teams.document_actor('point-of-sale','replace');
+    lane webos_pos.till:=webos_pos.checkout_till(item_id); original webos_teams.project;
+    head bigint; doc jsonb; history jsonb; catalog jsonb; active boolean;
+BEGIN
+    IF lane.route IS NULL THEN RETURN jsonb_build_object('connected',false); END IF;
+    SELECT * INTO STRICT original FROM webos_teams.project p WHERE (p.business,p.project)=(lane.business,lane.project);
+    IF enable THEN
+        IF (original.owner_subject,original.item) IS DISTINCT FROM (who,item_id) THEN
+            RAISE EXCEPTION 'Only the owner can enable self-checkout on the original till' USING ERRCODE='42501';
+        END IF;
+        PERFORM pg_advisory_xact_lock(4831,0);
+        IF NOT EXISTS(SELECT FROM webos_accounting.account_mapping WHERE route=lane.route AND source_account='card')
+           OR NOT EXISTS(SELECT FROM webos_inventory.till_route WHERE route=lane.route) THEN
+            RETURN jsonb_build_object('issue','Connect the card clearing account and Inventory shelf first.');
+        END IF;
+        INSERT INTO webos_pos.self_checkout_lane VALUES(lane.route) ON CONFLICT DO NOTHING;
+    END IF;
+    active:=EXISTS(SELECT FROM webos_pos.self_checkout_lane WHERE route=lane.route);
+    IF active THEN
+        SELECT max(r.ordinal) INTO head FROM webos_files.revision r WHERE (r.subject,r.id)=(original.owner_subject,original.item);
+        doc:=webos_pos.read_native(original.owner_subject,original.item,head);
+        SELECT coalesce(jsonb_agg(jsonb_build_object('id',p->>'id','name',p->>'name','sku',m.sku,'price',p->'price')
+                 ORDER BY p->>'name',p->>'id'),'[]') INTO catalog
+        FROM jsonb_array_elements(doc#>'{backup,products}') p
+        JOIN webos_pos.stock_mapping m ON (m.route,m.product)=(lane.route,p->>'id')
+        WHERE coalesce(p->>'unit','')='' AND NOT coalesce((p->>'archived')::boolean,false);
+        SELECT coalesce(jsonb_agg(webos_pos.checkout_result(c) ORDER BY c.created_at DESC,c.id),'[]') INTO history
+        FROM (SELECT * FROM webos_pos.card_checkout
+              WHERE (route,actor,item)=(lane.route,who,item_id)
+              ORDER BY (outcome IS NULL) DESC,created_at DESC,id LIMIT 10) c;
+    END IF;
+    RETURN jsonb_build_object('connected',true,'enabled',active,'currency',lane.currency,'products',catalog,'attempts',history,
+        'canEnable',(original.owner_subject,original.item)=(who,item_id));
+END
+$$;
+
+CREATE FUNCTION webos_pos.card_checkout_prepare(item_id uuid,checkout_id uuid,basket_items jsonb,token text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_teams.document_actor('point-of-sale','replace');
+    lane webos_pos.till:=webos_pos.checkout_till(item_id); attempt webos_pos.card_checkout;
+    original webos_teams.project; stockroom webos_teams.project; cfg webos_inventory.till_route;
+    doc jsonb; inventory jsonb; settings jsonb; product jsonb; stock jsonb; tax jsonb;
+    choice record; mapped text; unit_price bigint; subtotal bigint; sales_tax bigint; rate numeric;
+    available numeric; committed numeric; reserved numeric; sum_cents bigint:=0; lines jsonb:='[]';
+BEGIN
+    IF lane.route IS NULL OR NOT EXISTS(SELECT FROM webos_pos.self_checkout_lane WHERE route=lane.route) THEN
+        RAISE EXCEPTION 'Self-checkout is unavailable on this till' USING ERRCODE='42501';
+    END IF;
+    PERFORM pg_advisory_xact_lock(4831,0);
+    SELECT * INTO attempt FROM webos_pos.card_checkout WHERE id=checkout_id;
+    IF FOUND THEN
+        IF (attempt.route,attempt.actor,attempt.item) IS DISTINCT FROM (lane.route,who,item_id) THEN
+            RAISE EXCEPTION 'Checkout unavailable' USING ERRCODE='42501';
+        END IF;
+        IF basket_items IS NOT NULL AND (attempt.basket->'items',attempt.test_token) IS DISTINCT FROM (basket_items,token) THEN
+            RETURN jsonb_build_object('issue','Recover this checkout with its original basket and payment.');
+        END IF;
+    ELSE
+        IF basket_items IS NULL THEN RETURN jsonb_build_object('issue','Checkout not found on this lane.'); END IF;
+        IF jsonb_typeof(basket_items) IS DISTINCT FROM 'object' OR basket_items='{}'
+           OR (SELECT count(*) FROM jsonb_object_keys(basket_items))>80
+           OR token IS NULL OR token NOT IN ('tok_test_approve','tok_test_decline') THEN
+            RAISE EXCEPTION 'Expected a basket and test payment method' USING ERRCODE='22023';
+        END IF;
+        IF EXISTS(SELECT FROM webos_pos.card_checkout WHERE route=lane.route AND outcome IS NULL) THEN
+            RETURN jsonb_build_object('issue','Recover the pending checkout on this till first.');
+        END IF;
+        SELECT * INTO STRICT original FROM webos_teams.project p
+            WHERE (p.business,p.project)=(lane.business,lane.project);
+        SELECT * INTO STRICT cfg FROM webos_inventory.till_route WHERE route=lane.route;
+        SELECT * INTO STRICT stockroom FROM webos_teams.project p
+            WHERE (p.business,p.project)=(cfg.business,cfg.destination);
+        SELECT webos_pos.read_native(original.owner_subject,original.item,max(r.ordinal)) INTO doc
+            FROM webos_files.revision r WHERE (r.subject,r.id)=(original.owner_subject,original.item);
+        SELECT webos_inventory.read_native(stockroom.owner_subject,stockroom.item,max(r.ordinal)) INTO inventory
+            FROM webos_files.revision r WHERE (r.subject,r.id)=(stockroom.owner_subject,stockroom.item);
+        settings:=doc#>'{backup,settings}';
+        IF who<>original.owner_subject AND NOT EXISTS(
+            SELECT FROM webos_teams.app_document_copy('point-of-sale',item_id) copy
+            WHERE copy.base_revision=original.item::text||'.'||(SELECT max(r.ordinal) FROM webos_files.revision r
+                WHERE (r.subject,r.id)=(original.owner_subject,original.item))
+        ) THEN
+            RETURN jsonb_build_object('issue','Take a fresh working copy of the connected lane first.');
+        END IF;
+        FOR choice IN SELECT * FROM jsonb_each(basket_items) ORDER BY key LOOP
+            IF choice.key !~ '^[A-Za-z0-9_-]{1,128}$'
+               OR webos_pos.receipt_integer(choice.value,999)=0 THEN
+                RAISE EXCEPTION 'Expected whole units of a catalog item' USING ERRCODE='22023';
+            END IF;
+            SELECT p INTO product FROM jsonb_array_elements(doc#>'{backup,products}') p
+            WHERE p->>'id'=choice.key AND coalesce(p->>'unit','')='' AND NOT coalesce((p->>'archived')::boolean,false);
+            SELECT i.product INTO mapped FROM webos_pos.stock_mapping m JOIN webos_inventory.till_product i USING(route,sku)
+            WHERE (m.route,m.product)=(lane.route,choice.key);
+            SELECT p INTO stock FROM jsonb_array_elements(inventory#>'{backup,data,products}') p
+            WHERE p->>'id'=mapped AND p->>'unit'='each' AND NOT coalesce((p->>'archived')::boolean,false);
+            IF product IS NULL OR stock IS NULL THEN
+                RETURN jsonb_build_object('issue','This item is unavailable for self-checkout.');
+            END IF;
+            available:=coalesce((stock->'stock'->>cfg.location)::numeric,0);
+            SELECT coalesce(sum(-l.quantity),0) INTO committed
+            FROM webos_pos.stock_line l JOIN webos_pos.stock_event e ON e.id=l.event
+            JOIN webos_inventory.till_route c USING(route) JOIN webos_inventory.till_product m USING(route,sku)
+            WHERE (c.business,c.destination,c.location,m.product)=(cfg.business,cfg.destination,cfg.location,mapped)
+              AND l.quantity<0 AND NOT EXISTS(SELECT FROM webos_inventory.delivery d WHERE d.event=e.id);
+            SELECT coalesce(sum((line.body->>'qty')::numeric),0) INTO reserved
+            FROM webos_pos.card_checkout a JOIN webos_inventory.till_route c USING(route)
+            CROSS JOIN LATERAL jsonb_array_elements(a.basket->'lines') line(body)
+            JOIN webos_pos.stock_mapping m ON (m.route,m.product)=(a.route,line.body->>'productId')
+            JOIN webos_inventory.till_product i ON (i.route,i.sku)=(m.route,m.sku)
+            WHERE (c.business,c.destination,c.location,i.product)=(cfg.business,cfg.destination,cfg.location,mapped)
+              AND a.outcome IS NULL;
+            IF available-committed-reserved<(choice.value#>>'{}')::integer THEN
+                RETURN jsonb_build_object('issue','There are not enough units at this shelf.');
+            END IF;
+            tax:=NULL;
+            IF coalesce((settings->>'taxesEnabled')::boolean,false) AND product->>'taxId' IS DISTINCT FROM 'none' THEN
+                SELECT t INTO tax FROM jsonb_array_elements(doc#>'{backup,taxes}') t
+                WHERE t->>'id' IN (product->>'taxId',settings->>'defaultTaxId')
+                ORDER BY (t->>'id'=product->>'taxId') DESC NULLS LAST LIMIT 1;
+            END IF;
+            unit_price:=webos_pos.minor_units(product->'price');
+            subtotal:=unit_price*(choice.value#>>'{}')::integer;
+            rate:=coalesce((tax->>'rate')::numeric,0);
+            IF coalesce((settings->>'pricesIncludeTax')::boolean,false) THEN
+                sales_tax:=subtotal-round(subtotal/(1+rate/100));
+            ELSE
+                sales_tax:=round(subtotal*rate/100);
+                sum_cents:=sum_cents+sales_tax;
+            END IF;
+            sum_cents:=sum_cents+subtotal;
+            lines:=lines||jsonb_build_array(jsonb_build_object('productId',choice.key,'qty',choice.value,
+                'name',product->>'name','unitPrice',unit_price/100.0,'subtotal',subtotal/100.0,'discount',NULL,
+                'discountAmount',0,'taxRate',rate,'taxName',coalesce(tax->>'name',''),'tax',sales_tax/100.0,
+                'total',(subtotal+CASE WHEN coalesce((settings->>'pricesIncludeTax')::boolean,false)
+                    THEN 0 ELSE sales_tax END)/100.0));
+        END LOOP;
+        IF sum_cents<=0 THEN RETURN jsonb_build_object('issue','The card checkout must have a positive total.'); END IF;
+        INSERT INTO webos_pos.card_checkout(id,route,actor,item,basket,cents,test_token)
+        VALUES(checkout_id,lane.route,who,item_id,jsonb_build_object('items',basket_items,'lines',lines,'settings',settings-'pin'),
+            sum_cents,token) RETURNING * INTO attempt;
+    END IF;
+    RETURN webos_pos.checkout_result(attempt)||jsonb_build_object('currency',lane.currency,'token',attempt.test_token);
+END
+$$;
+
+CREATE FUNCTION webos_pos.card_checkout_finish(item_id uuid,checkout_id uuid,processor jsonb) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_teams.document_actor('point-of-sale','replace');
+    lane webos_pos.till:=webos_pos.checkout_till(item_id); attempt webos_pos.card_checkout;
+    doc jsonb; sale jsonb; lines jsonb; settings jsonb; taxes jsonb; original webos_teams.project;
+    opened record; saved record; copy record; accepted text; source_revision text;
+    sale_number bigint; local_day date; month_key text; at_ms bigint; state text; reference text; total numeric;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    SELECT * INTO attempt FROM webos_pos.card_checkout
+        WHERE (id,actor,item,route)=(checkout_id,who,item_id,lane.route) FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Checkout unavailable' USING ERRCODE='42501'; END IF;
+    state:=processor->>'state';
+    reference:=processor->>'reference';
+    IF state IS NULL OR state NOT IN ('captured','declined')
+       OR reference IS NULL OR reference !~ '^[A-Za-z0-9_-]{1,128}$'
+       OR (processor->>'id',processor->>'currency',processor->'cents')
+          IS DISTINCT FROM (checkout_id::text,lane.currency,to_jsonb(attempt.cents)) THEN
+        RAISE EXCEPTION 'Invalid original processor outcome' USING ERRCODE='22023';
+    END IF;
+    IF attempt.outcome IS NOT NULL THEN
+        IF (state,reference) IS DISTINCT FROM (attempt.outcome,attempt.processor_reference) THEN
+            RAISE EXCEPTION 'Processor changed its outcome' USING ERRCODE='WF409';
+        END IF;
+        RETURN webos_pos.checkout_result(attempt);
+    END IF;
+    UPDATE webos_pos.card_checkout SET outcome=state,processor_reference=reference WHERE id=checkout_id;
+    IF state='captured' THEN
+        SELECT * INTO STRICT original FROM webos_teams.project p
+        WHERE (p.business,p.project)=(lane.business,lane.project);
+        SELECT * INTO STRICT opened FROM webos_pos.open_project(item_id,NULL);
+        IF original.owner_subject<>who THEN
+            SELECT * INTO STRICT copy FROM webos_teams.app_document_copy('point-of-sale',item_id);
+            source_revision:=copy.base_revision;
+        END IF;
+        doc:=convert_from(opened.body,'UTF8')::jsonb;
+        lines:=attempt.basket->'lines';
+        settings:=attempt.basket->'settings';
+        total:=attempt.cents/100.0;
+        at_ms:=floor(extract(epoch FROM clock_timestamp())*1000);
+        local_day:=(to_timestamp(at_ms::double precision/1000) AT TIME ZONE lane.zone)::date;
+        month_key:=to_char(local_day,'YYYY-MM');
+        sale_number:=webos_pos.receipt_integer(doc#>'{backup,settings,nextReceipt}',9007199254740990);
+        SELECT coalesce(jsonb_agg(jsonb_build_object('name',t.name,'rate',t.rate,'amount',t.amount)
+                     ORDER BY t.name,t.rate),'[]') INTO taxes
+        FROM (SELECT l->>'taxName' name,(l->>'taxRate')::numeric rate,sum((l->>'tax')::numeric) amount
+            FROM jsonb_array_elements(lines) l WHERE (l->>'tax')::numeric>0 GROUP BY 1,2) t;
+        sale:=jsonb_build_object('id',checkout_id,'number',sale_number,'type','sale','date',local_day,
+            'at',at_ms,'timeZone',lane.zone,'currency',lane.currency,
+            'issuer',jsonb_build_object('storeName',coalesce(settings->>'storeName',''),
+                'address',coalesce(settings->>'address',''),'receiptFooter',coalesce(settings->>'receiptFooter','')),
+            'registrations',coalesce(settings->'registrations','[]'),'lines',lines,'taxes',taxes,'total',total,
+            'pricesIncludeTax',coalesce(settings->'pricesIncludeTax','false'),'orderDiscount',NULL,'discountTotal',0,
+            'itemCount',(SELECT sum((l->>'qty')::integer) FROM jsonb_array_elements(lines) l),
+            'subtotal',(SELECT sum((l->>'subtotal')::numeric) FROM jsonb_array_elements(lines) l),
+            'taxTotal',(SELECT sum((l->>'tax')::numeric) FROM jsonb_array_elements(lines) l),
+            'payments',jsonb_build_array(jsonb_build_object('method','card','amount',total)),
+            'cardCheckout',jsonb_build_object('id',checkout_id,'reference',reference));
+        doc:=jsonb_set(doc,ARRAY['backup','sales',month_key],
+            coalesce(doc#>ARRAY['backup','sales',month_key],'[]')||jsonb_build_array(sale));
+        doc:=jsonb_set(doc,'{backup,settings,nextReceipt}',to_jsonb(sale_number+1));
+        SELECT * INTO STRICT saved FROM webos_pos.save_project(item_id,opened.title,opened.revision,
+            convert_to(doc::text,'UTF8'));
+        accepted:=saved.revision;
+        IF original.owner_subject<>who THEN
+            accepted:=webos_teams.submit_app_document('point-of-sale',lane.business,lane.project,item_id,
+                saved.revision,source_revision);
+        END IF;
+        UPDATE webos_pos.card_checkout SET accepted_revision=accepted,receipt_number=sale_number WHERE id=checkout_id;
+    END IF;
+    SELECT * INTO STRICT attempt FROM webos_pos.card_checkout WHERE id=checkout_id;
+    RETURN webos_pos.checkout_result(attempt);
+END
+$$;
+
+-- The native sale still goes through the usual signed POS, Accounting and
+-- Inventory posting triggers. Do not allow an imported or manually tendered
+-- sale to create a second receipt for a capture or bypass an enabled lane.
+CREATE FUNCTION webos_pos.require_checkout_capture() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE lane webos_pos.till; fact record; attempt webos_pos.card_checkout; proof jsonb; doc jsonb;
+BEGIN
+    SELECT t.* INTO lane FROM webos_teams.project p JOIN webos_pos.till t USING(business,project)
+    WHERE (p.owner_subject,p.item)=(NEW.subject,NEW.id);
+    IF NOT FOUND THEN RETURN NEW; END IF;
+    doc:=webos_pos.read_native(NEW.subject,NEW.id,NEW.ordinal);
+    FOR fact IN SELECT f.* FROM webos_pos.posting_facts(doc,lane.zone) f
+        JOIN webos_pos.acceptance a ON (a.route,a.source_key)=(lane.route,f.source_key)
+        JOIN webos_exchange.file_revision r ON r.revision=a.revision
+        WHERE (r.owner_subject,r.item,r.ordinal)=(NEW.subject,NEW.id,NEW.ordinal)
+    LOOP
+        IF fact.phase IN ('refund','void') AND EXISTS(SELECT FROM webos_pos.receipt_rows(doc->'backup') prior
+            WHERE prior.id=coalesce(fact.receipt->>'refundOf',fact.receipt->>'id') AND prior.body?'cardCheckout') THEN
+            RAISE EXCEPTION 'Refund this processor payment before reversing its sale' USING ERRCODE='WF409';
+        END IF;
+        IF fact.phase<>'sale' THEN CONTINUE; END IF;
+        proof:=fact.receipt->'cardCheckout';
+        IF proof IS NULL AND NOT EXISTS(SELECT FROM webos_pos.self_checkout_lane WHERE route=lane.route) THEN
+            CONTINUE;
+        END IF;
+        SELECT * INTO attempt FROM webos_pos.card_checkout a
+            WHERE a.id::text=fact.receipt->>'id' AND (a.route,a.actor,a.outcome)=(lane.route,NEW.actor,'captured');
+        IF NOT FOUND OR attempt.receipt_number IS NOT NULL
+           OR proof IS DISTINCT FROM jsonb_build_object('id',attempt.id,'reference',attempt.processor_reference)
+           OR fact.receipt->'lines' IS DISTINCT FROM attempt.basket->'lines'
+           OR webos_pos.minor_units(fact.receipt->'total')<>attempt.cents
+           OR webos_pos.tenders(fact.receipt)<>jsonb_build_array(jsonb_build_object('method','card','amount',fact.receipt->'total')) THEN
+            RAISE EXCEPTION 'Self-checkout requires the original captured card payment' USING ERRCODE='WF409';
+        END IF;
+    END LOOP;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER zzzz_pos_checkout_capture AFTER INSERT ON webos_files.revision
+FOR EACH ROW WHEN (NEW.codec='point-of-sale/1-json-1') EXECUTE FUNCTION webos_pos.require_checkout_capture();
+
+REVOKE ALL ON FUNCTION webos_pos.checkout_till(uuid),webos_pos.checkout_result(webos_pos.card_checkout),
+    webos_pos.self_checkout_status(uuid,boolean),webos_pos.card_checkout_prepare(uuid,uuid,jsonb,text),
+    webos_pos.card_checkout_finish(uuid,uuid,jsonb),webos_pos.require_checkout_capture() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION webos_pos.self_checkout_status(uuid,boolean),
+    webos_pos.card_checkout_prepare(uuid,uuid,jsonb,text),webos_pos.card_checkout_finish(uuid,uuid,jsonb) TO :"files_role";
+
+COMMIT;

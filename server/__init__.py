@@ -7,12 +7,20 @@ from uuid import UUID
 from webos_storage.policy import Denied, exact, parts
 from webos_storage.team_projects import TEAM_CATALOG_FIELDS, TEAM_FIELDS, dispatch_project
 
+from . import card_processor
+
 
 MAX_PROJECT_BYTES = 32 * 1024 * 1024
 PROJECT_FIELDS = {
     'project-list': ('after',),
     'project-open': ('project', 'expectedRevision'),
     'project-save': ('project', 'title', 'expectedRevision', 'data'),
+}
+CHECKOUT_FIELDS = {
+    'self-checkout-status': ('project',),
+    'self-checkout-enable': ('project',),
+    'self-checkout-pay': ('project', 'checkout', 'items', 'token'),
+    'self-checkout-recover': ('project', 'checkout'),
 }
 
 
@@ -73,6 +81,45 @@ def project_request(store, principal, request):
     return receipt(row)
 
 
+def self_checkout(store, principal, request):
+    operation = request['operation']
+    exact(request, ('resource', 'operation', *CHECKOUT_FIELDS[operation]))
+    project = identifier(request['project'])
+    config = card_processor.configuration()
+    if config is None:
+        return {'issue': 'The test card processor is unavailable.'}
+    if operation in ('self-checkout-status', 'self-checkout-enable'):
+        with store.tree(principal) as db:
+            state, = db.execute('SELECT webos_pos.self_checkout_status(%s,%s)',
+                                (project, operation == 'self-checkout-enable')).fetchone()
+        return state
+    checkout = identifier(request['checkout'])
+    items, token = request.get('items'), request.get('token')
+    if operation == 'self-checkout-pay':
+        if (not isinstance(items, dict) or not 1 <= len(items) <= 80
+            or any(not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', key)
+                   or type(qty) is not int or not 1 <= qty <= 999 for key, qty in items.items())
+            or token not in ('tok_test_approve', 'tok_test_decline')):
+            raise Denied('Expected whole catalog units and a test payment method')
+        items = json.dumps(items)
+    with store.tree(principal) as db:
+        attempt, = db.execute('SELECT webos_pos.card_checkout_prepare(%s,%s,%s::jsonb,%s)',
+                              (project, checkout, items, token)).fetchone()
+    if 'issue' in attempt:
+        return attempt
+    if attempt['state'] != 'pending':
+        return {k:v for k,v in attempt.items() if k != 'token'}
+    outcome = card_processor.capture(config, attempt)
+    if outcome is None:
+        return {'id': checkout, 'state': 'pending', 'issue': 'Payment outcome pending. Recover this same checkout.'}
+    with store.mutation(principal) as db:
+        accepted, = db.execute('SELECT webos_pos.card_checkout_finish(%s,%s,%s::jsonb)',
+                               (project, checkout, json.dumps(outcome))).fetchone()
+    if accepted['state'] == 'captured':
+        notify(store, principal)
+    return accepted
+
+
 def dispatch(store, principal, request):
     if principal.kind != 'registered' or request.get('resource') != 'point-of-sale':
         raise Denied('Sign in for managed till posting')
@@ -81,6 +128,8 @@ def dispatch(store, principal, request):
         raise Denied('Unknown Point of Sale command')
     if operation in PROJECT_FIELDS:
         return project_request(store,principal,request)
+    if operation in CHECKOUT_FIELDS:
+        return self_checkout(store,principal,request)
     if operation == 'till-review-cc':
         exact(request, ('resource','operation','project','revision','reference','principal'))
         project = identifier(request['project'])
