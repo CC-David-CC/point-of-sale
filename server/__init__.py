@@ -21,7 +21,18 @@ CHECKOUT_FIELDS = {
     'self-checkout-status': ('project',),
     'self-checkout-enable': ('project',),
     'self-checkout-pay': ('project', 'checkout', 'items', 'token'),
+    'self-checkout-quote': ('project', 'items'),
     'self-checkout-recover': ('project', 'checkout'),
+    'self-checkout-request-removal': ('project', 'removal', 'product', 'items'),
+    'self-checkout-approve-removal': ('project', 'removal'),
+    'self-checkout-cancel-removal': ('project', 'removal'),
+    'self-checkout-promotion': ('project', 'product'),
+}
+ATTEND_ACTIONS = {
+    'self-checkout-request-removal': 'request',
+    'self-checkout-approve-removal': 'approve',
+    'self-checkout-cancel-removal': 'cancel',
+    'self-checkout-promotion': 'promotion',
 }
 
 
@@ -126,30 +137,60 @@ def capture_test_payment(config, attempt):
         connection.close()
 
 
+def checkout_items(items):
+    if (not isinstance(items, dict) or not 1 <= len(items) <= 80
+        or any(not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', key)
+               or type(qty) is not int or not 1 <= qty <= 999 for key, qty in items.items())):
+        raise Denied('Expected whole catalog units')
+    return json.dumps(items)
+
+
 def self_checkout(store, principal, request):
     operation = request['operation']
-    exact(request, ('resource', 'operation', *CHECKOUT_FIELDS[operation]))
+    fields = CHECKOUT_FIELDS[operation]
+    if operation == 'self-checkout-pay' and 'cents' in request:
+        fields += ('cents',)
+    exact(request, ('resource', 'operation', *fields))
     project = identifier(request['project'])
     config = test_processor_configuration()
     if config is None:
         return {'issue': 'The test card processor is unavailable.'}
     if operation in ('self-checkout-status', 'self-checkout-enable'):
         with store.tree(principal) as db:
-            state, = db.execute('SELECT webos_pos.self_checkout_status(%s,%s)',
+            state, = db.execute('SELECT webos_pos.checkout_panel(%s,%s)',
                                 (project, operation == 'self-checkout-enable')).fetchone()
+        return state
+    if operation in ATTEND_ACTIONS:
+        action = ATTEND_ACTIONS[operation]
+        removal = identifier(request['removal']) if 'removal' in request else None
+        product = request.get('product')
+        if (product is not None and
+            (not isinstance(product, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', product))):
+            raise Denied('Expected a catalog item or saved promotion')
+        if action == 'request' and product is None:
+            raise Denied('Choose a scanned item')
+        items = checkout_items(request['items']) if action == 'request' else None
+        with store.tree(principal) as db:
+            state, = db.execute('SELECT webos_pos.checkout_attend(%s,%s,%s,%s,%s::jsonb)',
+                                (project, action, removal, product, items)).fetchone()
+        return state
+    if operation == 'self-checkout-quote':
+        with store.tree(principal) as db:
+            state, = db.execute('SELECT webos_pos.card_checkout_prepare(%s,NULL,%s::jsonb,%s,0)',
+                                (project, checkout_items(request['items']), 'tok_test_approve')).fetchone()
         return state
     checkout = identifier(request['checkout'])
     items, token = request.get('items'), request.get('token')
+    cents = request.get('cents')
     if operation == 'self-checkout-pay':
-        if (not isinstance(items, dict) or not 1 <= len(items) <= 80
-            or any(not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', key)
-                   or type(qty) is not int or not 1 <= qty <= 999 for key, qty in items.items())
-            or token not in ('tok_test_approve', 'tok_test_decline')):
-            raise Denied('Expected whole catalog units and a test payment method')
-        items = json.dumps(items)
+        if token not in ('tok_test_approve', 'tok_test_decline'):
+            raise Denied('Choose a test payment method')
+        if 'cents' in request and (type(cents) is not int or not 1 <= cents <= 100000000):
+            raise Denied('Confirm the quoted amount before paying')
+        items = checkout_items(items)
     with store.tree(principal) as db:
-        attempt, = db.execute('SELECT webos_pos.card_checkout_prepare(%s,%s,%s::jsonb,%s)',
-                              (project, checkout, items, token)).fetchone()
+        attempt, = db.execute('SELECT webos_pos.card_checkout_prepare(%s,%s,%s::jsonb,%s,%s)',
+                              (project, checkout, items, token, cents)).fetchone()
     if 'issue' in attempt:
         return attempt
     if attempt['state'] != 'pending':

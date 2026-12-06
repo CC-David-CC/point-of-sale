@@ -35,7 +35,7 @@ export function installSelfCheckout(view, context, signal) {
     }
     dialog.showModal();
 
-    let lane, active, completed;
+    let lane, active, completed, quote;
     let busy = false;
     const basket = new Map();
     const request = (operation, data = {}) => context.files.request('self-checkout-' + operation,
@@ -64,12 +64,27 @@ export function installSelfCheckout(view, context, signal) {
       }
     }
 
-    async function load(operation) {
-      lane = await request(operation);
-      status.textContent = lane.issue || '';
+    async function updateQuote() {
+      quote = null;
+      if (!basket.size || active || (lane.removal && !lane.removal.approved)) return;
+      quote = await request('quote', {items: Object.fromEntries(basket)});
+      status.textContent = quote.issue || '';
+    }
+
+    async function load(operation, payload) {
+      const panel = await request(operation, payload);
+      status.textContent = panel.issue || '';
+      if (panel.issue && lane) return;
+      lane = panel;
       if (lane.enabled) {
         const pending = lane.attempts.find(attempt => attempt.state === 'pending');
         if (pending) active = {id: pending.id};
+        if (lane.removal) {
+          basket.clear();
+          const items = lane.removal.approved ? lane.removal.remaining : lane.removal.items;
+          for (const [id, qty] of Object.entries(items)) basket.set(id, qty);
+        }
+        await updateQuote();
       }
     }
 
@@ -86,6 +101,7 @@ export function installSelfCheckout(view, context, signal) {
         status.textContent = 'Payment declined. Your basket is ready for another card.';
       } else {
         if (result.state !== 'pending') active = null;
+        if (!active) quote = null;
         status.textContent = result.issue || 'Recover this same checkout.';
       }
     }
@@ -93,8 +109,35 @@ export function installSelfCheckout(view, context, signal) {
     function start(token) {
       const id = crypto.randomUUID();
       const items = Object.fromEntries(basket);
-      active = {id, items, token};
-      return takePayment('pay', {checkout: id, items, token});
+      const cents = quote.cents;
+      active = {id, items, token, cents};
+      return takePayment('pay', {checkout: id, items, token, cents});
+    }
+
+    function drawAttendant() {
+      const controls = element('section');
+      controls.append(element('h3', 'Attendant'));
+      const presets = element('select');
+      presets.setAttribute('aria-label', 'Saved lane promotion');
+      const empty = element('option', 'No promotion');
+      empty.value = '';
+      presets.append(empty);
+      for (const promotion of lane.promotions) {
+        const option = element('option', promotion.name);
+        option.value = promotion.id;
+        presets.append(option);
+      }
+      presets.value = lane.promotion?.id || '';
+      controls.append(presets, button('Set lane promotion', () =>
+        run(() => load('promotion', {product: presets.value || null}))),
+        button('Check for removal requests', () => run(() => load('status'))));
+      for (const removal of lane.removalRequests) {
+        const product = lane.products.find(row => row.id === removal.product);
+        const row = element('p', 'Remove one ' + (product?.name || removal.product) + ' ');
+        row.append(button('Approve removal', () => run(() => load('approve-removal', {removal: removal.id}))));
+        controls.append(row);
+      }
+      body.append(controls);
     }
 
     function draw() {
@@ -122,13 +165,15 @@ export function installSelfCheckout(view, context, signal) {
         return;
       }
       if (active) {
-        const {id, items, token} = active;
+        const {id, items, token, cents} = active;
         body.append(element('p', 'Checkout ' + id),
           button('Recover checkout', () => run(() => items
-            ? takePayment('pay', {checkout: id, items, token})
+            ? takePayment('pay', {checkout: id, items, token, cents})
             : takePayment('recover', {checkout: id}))));
         return;
       }
+      if (lane.canEnable) drawAttendant();
+      if (lane.promotion) body.append(element('p', 'Promotion: ' + lane.promotion.name));
       const scan = element('input');
       scan.type = 'search';
       scan.autocomplete = 'off';
@@ -145,19 +190,42 @@ export function installSelfCheckout(view, context, signal) {
           return;
         }
         basket.set(item.id, (basket.get(item.id) || 0) + 1);
-        status.textContent = '';
-        draw();
-        body.querySelector('input').focus();
+        void run(updateQuote).then(() => body.querySelector('input')?.focus());
       };
-      body.append(form);
+      if (!lane.removal) body.append(form);
       if (basket.size) {
         const lines = element('ul');
         for (const product of lane.products) {
           const quantity = basket.get(product.id);
-          if (quantity) lines.append(element('li', quantity + ' × ' + product.name + ' · ' + money(product.price)));
+          if (!quantity) continue;
+          const row = element('li', quantity + ' × ' + product.name + ' · ' + money(product.price));
+          if (!lane.removal && !lane.canEnable) {
+            row.append(button('Request removal', () => run(() => load('request-removal', {
+              removal: crypto.randomUUID(), product: product.id, items: Object.fromEntries(basket),
+            }))));
+          }
+          lines.append(row);
         }
-        body.append(lines, button('Pay with approved test card', () => run(() => start('tok_test_approve'))),
-          button('Pay with declined test card', () => run(() => start('tok_test_decline'))));
+        body.append(lines);
+        if (quote?.cents) {
+          body.append(element('p', 'Total ' + money(quote.cents / 100)),
+            button('Pay with approved test card', () => run(() => start('tok_test_approve'))),
+            button('Pay with declined test card', () => run(() => start('tok_test_decline'))));
+        } else if (!lane.removal || lane.removal.approved) {
+          body.append(button('Refresh total', () => run(() => load('status'))));
+        }
+      }
+      if (lane.removal) {
+        body.append(element('p', lane.removal.approved ? 'Removal approved.' : 'Waiting for attendant approval.'));
+        if (!lane.removal.approved) body.append(button('Check removal approval', () => run(() => load('status'))));
+        body.append(button('Cancel checkout', () => run(async () => {
+          await load('cancel-removal', {removal: lane.removal.id});
+          if (!lane.removal) {
+            basket.clear();
+            quote = null;
+            status.textContent = '';
+          }
+        })));
       }
       const prior = lane.attempts.filter(attempt => attempt.state === 'captured');
       if (prior.length) {
