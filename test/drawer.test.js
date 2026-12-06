@@ -154,11 +154,12 @@ describe('drawer lifecycle', () => {
     await store.openDrawer({ float: 100 });
     await store.completeSale({ lines: line(20), payment: { method: 'cash' } });
     await store.completeSale({ lines: line(35), payment: { method: 'card' } });
-    const day = await store.closeDrawer({ counted: 118 });
+    const day = await store.closeDrawer({ counted: 118, reason: '  Closing recount still short  ' });
 
     expect(day.close.expected).toBe(120);
     expect(day.close.counted).toBe(118);
     expect(day.close.diff).toBe(-2);
+    expect(day.close.reason).toBe('Closing recount still short');
     expect(day.close.salesCount).toBe(2);
     expect(day.close.revenue).toBe(55);
     expect(day.close.cashSales).toBe(20);

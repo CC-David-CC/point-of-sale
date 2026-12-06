@@ -72,6 +72,7 @@ export function zReportModel(day, store) {
           strong: true,
           tone: diff === 0 ? '' : diff > 0 ? 'over' : 'short',
         }),
+        close.reason && row('Difference reason', close.reason),
       ].filter(Boolean),
     },
   ];

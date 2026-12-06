@@ -303,12 +303,21 @@ export function openDrawerSheet({ date = store.today() } = {}) {
       type: 'text', inputmode: 'decimal', placeholder: money(summary.expected),
       'aria-label': 'Counted cash',
     });
+    const reasonInput = el('input.input', { maxLength: 240, 'aria-label': 'Reason for difference' });
+    const reasonRow = el('div.field', { hidden: true },
+      el('label.label', {}, 'Reason for difference'), reasonInput);
     const diffRow = el('div.pay-change', { 'aria-live': 'polite' });
     const renderDiff = () => {
       clear(diffRow);
       const counted = parseAmount(countedInput.value);
-      if (counted === null) return;
+      if (counted === null) {
+        reasonRow.hidden = true;
+        reasonInput.required = false;
+        return;
+      }
       const diff = Math.round((counted - summary.expected) * 100) / 100;
+      reasonRow.hidden = diff === 0;
+      reasonInput.required = diff < 0;
       diffRow.append(el('span', {
         className: `drawer-diff${diff === 0 ? ' ok' : diff > 0 ? ' over' : ' short'}`,
       }, diff === 0 ? 'Balanced' : `${overShortLabel(diff, money)}`));
@@ -320,11 +329,15 @@ export function openDrawerSheet({ date = store.today() } = {}) {
         e.preventDefault();
         const counted = parseAmount(countedInput.value);
         if (counted === null) { countedInput.focus(); toast('Enter the counted cash', { icon: 'alert' }); return; }
+        if (reasonInput.required && !reasonInput.value.trim()) {
+          reasonInput.focus();
+          return;
+        }
         const btn = e.target.querySelector('button[type=submit]');
         btn.disabled = true;
         let day;
         try {
-          day = await store.closeDrawer({ date, counted });
+          day = await store.closeDrawer({ date, counted, reason: reasonRow.hidden ? '' : reasonInput.value });
         } catch (err) {
           console.error(err);
           btn.disabled = false;
@@ -351,6 +364,7 @@ export function openDrawerSheet({ date = store.today() } = {}) {
       ),
       el('div.field', {}, el('label.label', {}, 'Counted in the drawer'), countedInput),
       diffRow,
+      reasonRow,
       el('button.btn.btn-primary.btn-block.charge-btn', { type: 'submit' }, 'Close the day')
     );
     const sub = openModal({ title: `Close ${date === store.today() ? 'today' : formatDay(date)}`, content: form });

@@ -2709,12 +2709,13 @@ class Store extends EventTarget {
    * the UI, and the whole summary is snapshotted so a later refund can't
    * rewrite a Z-report that has already been signed off.
    */
-  async closeDrawer({ date = this.today(), counted } = {}) {
+  async closeDrawer({ date = this.today(), counted, reason = '' } = {}) {
     const day = await this.drawerDay(date);
     if (!day) throw new Error('That day was never started.');
     if (day.close) throw new Error('That day is already closed.');
     const summary = await this.drawerSummary(date);
     const count = round2(Math.max(0, Number(counted) || 0));
+    const closeReason = String(reason).trim().slice(0, 240);
     const closed = await this.#writeDrawerDay({
       ...day,
       close: {
@@ -2722,6 +2723,7 @@ class Store extends EventTarget {
         counted: count,
         expected: summary.expected,
         diff: round2(count - summary.expected),
+        ...(closeReason ? {reason: closeReason} : {}),
         float: summary.float,
         paidIn: summary.paidIn,
         paidOut: summary.paidOut,
