@@ -31,7 +31,9 @@ export function restoreGeneratedRegister(backup, entries, files) {
       if (!/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(month)) throw Error('Invalid register month.');
       const path = `pos-data/${filename}-${month}.json`;
       if (files.has(path)) throw Error('Register history contains a duplicate attachment.');
-      files.set(path,new Blob([JSON.stringify(archive[month])],{type:'application/json'}));
+      const value = archive[month];
+      const rows = collection === 'sales' && Array.isArray(value) ? [...value].sort(compareReceiptsByNewest) : value;
+      files.set(path,new Blob([JSON.stringify(rows)],{type:'application/json'}));
     }
   }
   return records;
