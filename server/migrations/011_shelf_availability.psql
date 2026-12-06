@@ -1,0 +1,27 @@
+BEGIN;
+
+CREATE FUNCTION webos_pos.shelf_availability(item_id uuid) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE lane webos_pos.till:=webos_pos.checkout_till(item_id); cfg webos_inventory.till_route;
+    stockroom webos_teams.project; doc jsonb; label text;
+BEGIN
+    SELECT * INTO cfg FROM webos_inventory.till_route WHERE route=lane.route;
+    IF NOT FOUND THEN RETURN jsonb_build_object('connected',false); END IF;
+    SELECT * INTO STRICT stockroom FROM webos_teams.project p
+        WHERE (p.business,p.project)=(cfg.business,cfg.destination);
+    SELECT webos_inventory.read_native(f.subject,f.id,f.ordinal) INTO STRICT doc FROM webos_files.current_app_project f
+        WHERE (f.subject,f.id,f.codec)=(stockroom.owner_subject,stockroom.item,'inventory/1-json-1');
+    SELECT v->>'name' INTO label FROM jsonb_array_elements(doc#>'{backup,data,locations}') v WHERE v->>'id'=cfg.location;
+    RETURN jsonb_build_object('connected',true,'location',label,'products',(
+        SELECT coalesce(jsonb_agg(jsonb_build_object('name',p->>'name','sku',m.sku,'unit',p->>'unit',
+            'available',greatest(0,webos_inventory.retail_available(stockroom.owner_subject,stockroom.item,doc,m.product,cfg.location)))
+            ORDER BY p->>'name',m.sku),'[]')
+        FROM webos_inventory.till_product m JOIN jsonb_array_elements(doc#>'{backup,data,products}') p
+            ON (p->>'id',p->>'sku')=(m.product,m.sku) WHERE m.route=lane.route));
+END
+$$;
+
+REVOKE ALL ON FUNCTION webos_pos.shelf_availability(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION webos_pos.shelf_availability(uuid) TO :"files_role";
+
+COMMIT;

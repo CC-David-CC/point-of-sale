@@ -12,7 +12,43 @@ function button(text, action) {
 }
 
 export function installSelfCheckout(view, context, signal) {
-  view.element.querySelector('.binary-studio-tools').append(button('Self-checkout', open));
+  view.element.querySelector('.binary-studio-tools').append(button('Self-checkout', open),
+    button('Shelf availability', openShelf));
+
+  async function openShelf() {
+    if (view.element.querySelector('dialog[open]') || signal.aborted) return;
+    const {project} = view.inspect();
+    const dialog = element('dialog');
+    dialog.setAttribute('aria-label', 'Shelf availability');
+    const status = element('p', 'Loading shelf availability…');
+    status.setAttribute('role', 'status');
+    const close = () => dialog.close();
+    dialog.append(element('h2', 'Shelf availability'), status, button('Close', close));
+    view.element.append(dialog);
+    signal.addEventListener('abort', close, {once: true});
+    dialog.addEventListener('close', () => {
+      signal.removeEventListener('abort', close);
+      dialog.remove();
+    }, {once: true});
+    dialog.showModal();
+    if (!project) {
+      status.textContent = 'Open a saved register connected to Inventory.';
+      return;
+    }
+    try {
+      const shelf = await context.files.request('shelf-availability', {resource: 'point-of-sale', project});
+      status.textContent = shelf.connected ? shelf.location : 'Connect this register to an Inventory shelf.';
+      if (shelf.connected) {
+        const rows = element('ul');
+        for (const product of shelf.products) {
+          rows.append(element('li', product.name + ' · ' + product.available + ' available'));
+        }
+        dialog.insertBefore(rows, dialog.lastElementChild);
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
 
   function open() {
     if (view.element.querySelector('.pos-self-checkout')) return;

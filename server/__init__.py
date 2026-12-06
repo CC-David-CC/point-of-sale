@@ -218,6 +218,11 @@ def dispatch(store, principal, request):
         return project_request(store,principal,request)
     if operation in CHECKOUT_FIELDS:
         return self_checkout(store,principal,request)
+    if operation == 'shelf-availability':
+        exact(request, ('resource', 'operation', 'project'))
+        with store.tree(principal) as db:
+            return db.execute('SELECT webos_pos.shelf_availability(%s)',
+                              (identifier(request['project']),)).fetchone()[0]
     if operation == 'till-review-cc':
         exact(request, ('resource','operation','project','revision','reference','principal'))
         project = identifier(request['project'])
