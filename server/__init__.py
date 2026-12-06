@@ -1,13 +1,14 @@
 """Point of Sale uses the existing signed WebOS Files and team commands."""
 import base64
+import http.client
 import json
+import os
+from pathlib import Path
 import re
 from uuid import UUID
 
 from webos_storage.policy import Denied, exact, parts
 from webos_storage.team_projects import TEAM_CATALOG_FIELDS, TEAM_FIELDS, dispatch_project
-
-from . import card_processor
 
 
 MAX_PROJECT_BYTES = 32 * 1024 * 1024
@@ -81,11 +82,55 @@ def project_request(store, principal, request):
     return receipt(row)
 
 
+def test_processor_configuration():
+    port = os.environ.get('WEBOS_POS_TEST_PROCESSOR_PORT', '')
+    credential = os.environ.get('WEBOS_POS_TEST_PROCESSOR_CREDENTIAL', '')
+    if not re.fullmatch(r'[0-9]{1,5}', port) or not 1024 <= int(port) <= 65535 or not credential:
+        return None
+    try:
+        secret = Path(credential).read_text(encoding='ascii').strip()
+    except (OSError, ValueError):
+        return None
+    if not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', secret):
+        return None
+    return int(port), secret
+
+
+def capture_test_payment(config, attempt):
+    port, secret = config
+    body = json.dumps({k: attempt[k] for k in ('id', 'cents', 'currency', 'token')}).encode('ascii')
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+    try:
+        connection.request('POST', '/test/captures', body, {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + secret,
+            'Idempotency-Key': attempt['id'],
+        })
+        response = connection.getresponse()
+        if response.status != 200:
+            return None
+        raw = response.read(4097)
+        if len(raw) > 4096:
+            return None
+        result = json.loads(raw)
+        if (not isinstance(result, dict) or set(result) != {'id', 'state', 'cents', 'currency', 'reference'}
+            or type(result['cents']) is not int
+            or (result['id'], result['currency'], result['cents']) != (attempt['id'], attempt['currency'], attempt['cents'])
+            or result['state'] not in ('declined', 'captured')
+            or not isinstance(result['reference'], str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', result['reference'])):
+            return None
+        return result
+    except (OSError, http.client.HTTPException, ValueError):
+        return None
+    finally:
+        connection.close()
+
+
 def self_checkout(store, principal, request):
     operation = request['operation']
     exact(request, ('resource', 'operation', *CHECKOUT_FIELDS[operation]))
     project = identifier(request['project'])
-    config = card_processor.configuration()
+    config = test_processor_configuration()
     if config is None:
         return {'issue': 'The test card processor is unavailable.'}
     if operation in ('self-checkout-status', 'self-checkout-enable'):
@@ -108,8 +153,10 @@ def self_checkout(store, principal, request):
     if 'issue' in attempt:
         return attempt
     if attempt['state'] != 'pending':
-        return {k:v for k,v in attempt.items() if k != 'token'}
-    outcome = card_processor.capture(config, attempt)
+        if attempt['state'] == 'captured':
+            notify(store, principal)
+        return {k:v for k,v in attempt.items() if k not in ('currency', 'token')}
+    outcome = capture_test_payment(config, attempt)
     if outcome is None:
         return {'id': checkout, 'state': 'pending', 'issue': 'Payment outcome pending. Recover this same checkout.'}
     with store.mutation(principal) as db:
