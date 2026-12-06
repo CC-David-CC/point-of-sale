@@ -178,6 +178,7 @@ BEGIN
                 ORDER BY (t->>'id'=product->>'taxId') DESC NULLS LAST LIMIT 1;
             END IF;
             unit_price:=webos_pos.minor_units(product->'price');
+            IF unit_price>100000000 THEN RETURN jsonb_build_object('issue','The amount exceeds the test processor limit.'); END IF;
             subtotal:=unit_price*(choice.value#>>'{}')::integer;
             rate:=coalesce((tax->>'rate')::numeric,0);
             IF coalesce((settings->>'pricesIncludeTax')::boolean,false) THEN
@@ -193,7 +194,9 @@ BEGIN
                 'total',(subtotal+CASE WHEN coalesce((settings->>'pricesIncludeTax')::boolean,false)
                     THEN 0 ELSE sales_tax END)/100.0));
         END LOOP;
-        IF sum_cents<=0 THEN RETURN jsonb_build_object('issue','The card checkout must have a positive total.'); END IF;
+        IF sum_cents<=0 OR sum_cents>100000000 THEN
+            RETURN jsonb_build_object('issue','The amount is outside the test processor range.');
+        END IF;
         INSERT INTO webos_pos.card_checkout(id,route,actor,item,basket,cents,test_token)
         VALUES(checkout_id,lane.route,who,item_id,jsonb_build_object('items',basket_items,'lines',lines,'settings',settings-'pin'),
             sum_cents,token) RETURNING * INTO attempt;
@@ -245,10 +248,12 @@ BEGIN
         local_day:=(to_timestamp(at_ms::double precision/1000) AT TIME ZONE lane.zone)::date;
         month_key:=to_char(local_day,'YYYY-MM');
         sale_number:=webos_pos.receipt_integer(doc#>'{backup,settings,nextReceipt}',9007199254740990);
-        SELECT coalesce(jsonb_agg(jsonb_build_object('name',t.name,'rate',t.rate,'amount',t.amount)
+        SELECT coalesce(jsonb_agg(jsonb_build_object('name',t.name,'rate',t.rate,'tax',t.tax,'taxable',t.taxable)
                      ORDER BY t.name,t.rate),'[]') INTO taxes
-        FROM (SELECT l->>'taxName' name,(l->>'taxRate')::numeric rate,sum((l->>'tax')::numeric) amount
-            FROM jsonb_array_elements(lines) l WHERE (l->>'tax')::numeric>0 GROUP BY 1,2) t;
+        FROM (SELECT l->>'taxName' name,(l->>'taxRate')::numeric rate,sum((l->>'tax')::numeric) tax,
+                     sum((l->>'subtotal')::numeric) taxable
+            FROM jsonb_array_elements(lines) l
+            WHERE (l->>'taxRate')::numeric>0 AND (l->>'subtotal')::numeric>0 GROUP BY 1,2) t;
         sale:=jsonb_build_object('id',checkout_id,'number',sale_number,'type','sale','date',local_day,
             'at',at_ms,'timeZone',lane.zone,'currency',lane.currency,
             'issuer',jsonb_build_object('storeName',coalesce(settings->>'storeName',''),

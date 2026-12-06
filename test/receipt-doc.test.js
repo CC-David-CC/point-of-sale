@@ -88,6 +88,18 @@ describe('receiptDoc', () => {
     ]);
   });
 
+  it('prints the stored capture reference on a test card receipt', () => {
+    const doc = receiptDoc({
+      ...sale,
+      payments: [{ method: 'card', amount: sale.total }],
+      cardCheckout: { reference: 'test_original_capture' },
+    }, settings);
+    expect(doc.payments).toEqual([
+      { label: 'Card', value: usd(sale.total) },
+      { label: 'Test card capture reference', value: 'test_original_capture' },
+    ]);
+  });
+
   it('reads a pre-split receipt the same way', () => {
     const { payments, ...legacy } = sale;
     const doc = receiptDoc({ ...legacy, payment: { method: 'card' } }, settings);

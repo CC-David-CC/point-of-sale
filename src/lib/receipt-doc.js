@@ -113,6 +113,9 @@ export function receiptDoc(receipt, settings = {}) {
     payments.push({ label: 'Transfer principal', value: `${receipt.ccSettlement.principal} CC` });
     payments.push({ label: 'Transfer reference', value: receipt.ccSettlement.reference });
   }
+  if (typeof receipt.cardCheckout?.reference === 'string') {
+    payments.push({ label: 'Test card capture reference', value: receipt.cardCheckout.reference });
+  }
   if (change > 0) payments.push({ label: 'Change', value: money(change) });
   // The balance is what a customer keeps this copy for - proof that the money
   // stayed in the shop, and of how much of it is theirs to spend. Snapshotted
