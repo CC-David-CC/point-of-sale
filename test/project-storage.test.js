@@ -37,4 +37,15 @@ describe('generated register exports', () => {
     expect(sameRegisterBackup(original,reordered)).toBe(true);
     expect(sameRegisterBackup(original,{...reordered,sales:[...reordered.sales].reverse()})).toBe(false);
   });
+
+  it('reopens an appended server sale in display order while checking the signed line and payment', () => {
+    const old = { id:'first', at:1000, number:1001, total:5 };
+    const newSale = { id:'second', at:1000, number:1002, total:4,
+      cardCheckout:{ id:'second', reference:'captured' }, lines:[{ qty:1, discountAmount:1 }] };
+    const expected = { sales:{ '2027-02':[old,newSale] } };
+    const displayed = { sales:{ '2027-02':[newSale,old] } };
+    expect(sameRegisterBackup(displayed, expected)).toBe(true);
+    expect(sameRegisterBackup({ sales:{ '2027-02':[{ ...newSale,total:5 },old] } }, expected)).toBe(false);
+    expect(expected.sales['2027-02']).toEqual([old,newSale]);
+  });
 });

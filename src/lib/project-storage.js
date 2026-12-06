@@ -6,6 +6,10 @@ const monthFiles = [
   ['stocktakes','stocktake-months','stocktake'],
 ];
 
+export function compareReceiptsByNewest(a, b) {
+  return (b.at || 0) - (a.at || 0) || (b.number || 0) - (a.number || 0);
+}
+
 // Signed Files exports keep one copy of the business records. The existing
 // editor still uses its own in-memory keys and monthly files while it is open.
 export function restoreGeneratedRegister(backup, entries, files) {
@@ -45,5 +49,12 @@ function sameValue(actual, expected) {
 export function sameRegisterBackup(actual, expected) {
   const {exportedAt: actualTime, ...actualData} = actual;
   const {exportedAt: expectedTime, ...expectedData} = expected;
+  const sales = expectedData.sales;
+  if (sales && !Array.isArray(sales)) {
+    // The editor presents monthly receipts newest first. Signed server
+    // editions can append a sale to the prior archive in acceptance order.
+    expectedData.sales = Object.fromEntries(Object.entries(sales).map(([month, receipts]) =>
+      [month, Array.isArray(receipts) ? [...receipts].sort(compareReceiptsByNewest) : receipts]));
+  }
   return sameValue(actualData, expectedData);
 }

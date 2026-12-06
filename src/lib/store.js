@@ -28,6 +28,7 @@ import { paymentMethodInfo } from './payments.js';
 import { Outbox, isTransportError } from './outbox.js';
 import { todayISO, monthKeyOf, monthKeysInRange, isMonthKey } from './dates.js';
 import { validateProjectLedger } from './project-ledger.js';
+import { compareReceiptsByNewest as byNewest } from './project-storage.js';
 import {
   SNAPSHOT_FILE, snapshotName, cleanSnapshots, retentionPlan,
   DAILY_INTERVAL_MS, MIN_GAP_MS,
@@ -272,12 +273,6 @@ export function cleanRegistrations(list) {
     .filter((r) => r.number)
     .slice(0, 2);
 }
-
-/**
- * Newest first, with the receipt number breaking ties - two sales rung up in
- * the same millisecond must still have one stable order everywhere.
- */
-const byNewest = (a, b) => (b.at || 0) - (a.at || 0) || (b.number || 0) - (a.number || 0);
 
 /**
  * True when an fs read failed because the file doesn't exist (the
